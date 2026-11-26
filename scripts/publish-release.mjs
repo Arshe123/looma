@@ -115,7 +115,7 @@ export function releaseNotes(changelog, version) {
   let end = start + 1
   while (end < lines.length && !/^##\s+/.test(lines[end])) end++
   if (!lines.slice(start + 1, end).join('\n').trim()) fail('Empty changelog version section')
-  return `${lines.slice(start, end).join('\n').trim()}\n\n### 下载与校验\n\n- Windows：下载 x64 安装包（Setup.exe）。\n- macOS：下载适用于 Apple 芯片的 arm64 DMG 或 ZIP；本次不包含 Intel Mac 安装包。\n- SHA256SUMS 和平台清单用于校验文件完整性，不代表代码签名或 Apple 公证；签名状态请以实际安装包和构建记录为准。\n- 自动化构建与测试不等于安装版原生交互验收，输入法、剪贴板及安装卸载等场景仍需单独验证。\n`
+  return `${lines.slice(start, end).join('\n').trim()}\n\n### 下载与校验\n\n- Windows：下载 x64 安装包（Setup.exe）。\n- macOS：下载适用于 Apple 芯片的 arm64 DMG 或 ZIP；本次不包含 Intel Mac 安装包。\n- SHA256SUMS 和平台清单用于校验文件完整性，不代表代码签名或 Apple 公证；签名状态请以实际安装包和构建记录为准。\n`
 }
 
 export function assertRemoteAssets(remote, local, { complete = true } = {}) {

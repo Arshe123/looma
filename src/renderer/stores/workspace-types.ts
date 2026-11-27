@@ -1,4 +1,5 @@
 import type { ScrollSyncState } from '@/shared/types/ScrollSyncState'
+import type { SidebarLayout, SidebarPanelId } from '@/shared/types/sidebar-layout'
 
 export interface Workspace {
   id: string
@@ -145,7 +146,7 @@ export interface AiAssistantState {
   isTemporaryConversation?: boolean
 }
 
-export type SidebarPanelId = 'files' | 'outline' | 'ai' | 'graph'
+export type { SidebarPanelId } from '@/shared/types/sidebar-layout'
 export type SystemPageId = 'settings' | 'rag-index' | 'ai-history' | 'agent-diff' | 'help'
 export type SettingsSectionId = 'appearance' | 'editor' | 'ai' | 'memory'
 
@@ -195,6 +196,7 @@ export interface WorkspaceMeta {
   activeSidebarPanel?: SidebarPanelId | null
   fileSidebarOpen?: boolean
   activeAuxiliaryPanel?: 'outline' | 'ai' | 'graph' | null
+  sidebarLayout?: SidebarLayout
   sidebarPanels?: SidebarPanelState[]
   fileSortMode?: 'name' | 'created-asc' | 'created-desc'
   fileCreationTimes?: Record<string, number>

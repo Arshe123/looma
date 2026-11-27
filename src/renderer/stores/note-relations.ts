@@ -163,7 +163,7 @@ export const useNoteRelationsStore = defineStore('note-relations', () => {
     view.query = ''
     view.requestedPath = path
     view.requestToken++
-    workspace.setActiveAuxiliaryPanel('graph')
+    workspace.openSidebarPanel('graph')
     return ensureLoaded()
   }
 

@@ -13,7 +13,7 @@ vi.mock('../workspace', async () => ({
     getters: {
       activeWorkspace: state => state.activeWorkspaceId ? { id: state.activeWorkspaceId, path: `/${state.activeWorkspaceId}` } : null,
     },
-    actions: { setActiveAuxiliaryPanel: vi.fn() },
+    actions: { openSidebarPanel: vi.fn() },
   }),
 }))
 import { useWorkspaceStore } from '../workspace'
@@ -50,7 +50,7 @@ it('shares one lazy load and counts distinct valid neighboring notes, not citati
 
 it('opens the requested note graph with a fresh request even when the panel already exists', async () => {
   const workspace = useWorkspaceStore()
-  const openPanel = vi.spyOn(workspace, 'setActiveAuxiliaryPanel')
+  const openPanel = vi.spyOn(workspace, 'openSidebarPanel')
   const view = useKnowledgeGraphViewStore().forWorkspace('one')
   view.query = 'old search'
   view.selectedPath = 'b.md'

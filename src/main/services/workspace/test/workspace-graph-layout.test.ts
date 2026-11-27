@@ -19,9 +19,11 @@ it('round trips the graph panel through the actual metadata file', async () => {
   const saved = await workspaceMetaService.setMeta('graph', {
     expandedDirs: [], selectedPaths: [], noteOrder: {}, activeSidebarPanel: 'graph',
     activeAuxiliaryPanel: 'graph', fileSidebarOpen: false,
+    sidebarLayout: { left: { items: ['graph', 'ai'], active: 'graph' }, right: { items: ['outline', 'files'], active: null } },
   })
   expect(saved.success).toBe(true)
   expect((await workspaceMetaService.getMeta('graph')).data).toMatchObject({
     activeSidebarPanel: 'graph', activeAuxiliaryPanel: 'graph', fileSidebarOpen: false,
+    sidebarLayout: { left: { items: ['graph', 'ai'], active: 'graph' }, right: { items: ['outline', 'files'], active: null } },
   })
 })

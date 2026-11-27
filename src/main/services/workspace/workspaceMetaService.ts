@@ -1,6 +1,7 @@
 import fs from 'fs/promises'
 import path from 'path'
 import type { Result } from '../../../shared/types/Result'
+import { normalizeSidebarLayout, type SidebarLayout } from '../../../shared/types/sidebar-layout'
 import { workspaceService } from './workspaceService'
 
 const META_DIR_NAME = '.looma'
@@ -24,6 +25,7 @@ export interface WorkspaceMeta {
   activeSidebarPanel?: 'files' | 'outline' | 'ai' | 'graph' | null
   fileSidebarOpen?: boolean
   activeAuxiliaryPanel?: 'outline' | 'ai' | 'graph' | null
+  sidebarLayout?: SidebarLayout
   sidebarPanels?: { id: 'files' | 'outline' | 'ai' | 'graph'; size: number }[]
   fileSortMode?: 'name' | 'created-asc' | 'created-desc'
   fileCreationTimes?: Record<string, number>
@@ -129,6 +131,7 @@ export const workspaceMetaService = {
         fileSidebarOpen: typeof parsed.fileSidebarOpen === 'boolean' ? parsed.fileSidebarOpen : undefined,
         activeAuxiliaryPanel: parsed.activeAuxiliaryPanel === null || parsed.activeAuxiliaryPanel === 'ai' || parsed.activeAuxiliaryPanel === 'outline' || parsed.activeAuxiliaryPanel === 'graph'
           ? parsed.activeAuxiliaryPanel : undefined,
+        sidebarLayout: normalizeSidebarLayout(parsed.sidebarLayout),
         fileSortMode: parsed.fileSortMode === 'created-asc' || parsed.fileSortMode === 'created-desc'
           ? parsed.fileSortMode
           : 'name',

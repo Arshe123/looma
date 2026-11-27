@@ -1,4 +1,5 @@
 import type { Result } from '../shared/types/Result'
+import type { SidebarLayout, SidebarPanelId } from '../shared/types/sidebar-layout'
 import type { AgentContextUsage } from '../shared/types/agent-context'
 import type { AgentEvent, AgentPendingFileReview, AgentSource } from '../shared/types/agent-events'
 import type { AgentRun, AgentTask } from '../shared/types/agent-state'
@@ -27,8 +28,6 @@ interface DraftRecoveryRecordPayload {
 type DraftRecoveryResultPayload =
   | { status: 'none' }
   | { status: 'restorable' | 'conflict'; draft: DraftRecoveryRecordPayload };
-
-type SidebarPanelId = 'files' | 'outline' | 'ai' | 'graph';
 
 interface SidebarPanelState {
   id: SidebarPanelId;
@@ -145,6 +144,7 @@ interface WorkspaceMetaPayload {
   activeSidebarPanel?: SidebarPanelId | null;
   fileSidebarOpen?: boolean;
   activeAuxiliaryPanel?: 'outline' | 'ai' | 'graph' | null;
+  sidebarLayout?: SidebarLayout;
   sidebarPanels?: SidebarPanelState[];
   fileSortMode?: 'name' | 'created-asc' | 'created-desc';
   fileCreationTimes?: Record<string, number>;

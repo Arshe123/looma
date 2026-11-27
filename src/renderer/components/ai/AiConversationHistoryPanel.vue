@@ -192,7 +192,7 @@ watch(favoriteCategories, (categories) => {
 
 const selectConversation = (id: string) => {
   workspaceStore.setActiveAiAssistantConversation(id)
-  workspaceStore.setActiveSidebarPanel('ai')
+  workspaceStore.openSidebarPanel('ai')
 }
 
 const renameConversation = async (conversation: AiAssistantConversation) => {

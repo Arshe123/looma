@@ -4,10 +4,8 @@ import type { ExternalDocumentData } from '@/shared/types/external-document'
 import { confirmMessageDialog, showMessageDialog, useMessageDialogStore, type ConfirmationDialogOptions } from './message-dialog'
 export type { ConfirmationDialogOptions } from './message-dialog'
 import { DEFAULT_THEME_PALETTE, getStoredThemePalette, normalizeThemePalette, THEME_PALETTE_STORAGE_KEY, type ThemePalette } from '../theme'
-import {
-  DEFAULT_ACTIVE_SIDEBAR_PANEL,
-  resolveActiveSidebarPanel,
-} from './sidebar-panels'
+import { restoreSidebarLayout } from './sidebar-panels'
+import { createSidebarLayout, SIDEBAR_SIDES, type SidebarSide } from '@/shared/types/sidebar-layout'
 import {
   isEditableTextPath,
   isMissingDirectoryResult,
@@ -370,9 +368,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     activeSystemPage: null as SystemPageId | null,
     activeSettingsSection: 'appearance' as SettingsSectionId,
     activeAgentDiff: null as AgentDiffViewState | null,
-    activeSidebarPanel: DEFAULT_ACTIVE_SIDEBAR_PANEL as SidebarPanelId | null,
-    fileSidebarOpen: true,
-    activeAuxiliaryPanel: null as 'outline' | 'ai' | 'graph' | null,
+    sidebarLayout: createSidebarLayout(),
     aiAssistant: createDefaultAiAssistantState() as AiAssistantState,
     aiAssistantLoadStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
     aiAssistantLoadRequestId: 0,
@@ -410,6 +406,16 @@ export const useWorkspaceStore = defineStore('workspace', {
     commandPaletteQuery: '' as string,
   }),
   getters: {
+    sidebarSideFor: (state) => (id: SidebarPanelId): SidebarSide =>
+      state.sidebarLayout.left.items.includes(id) ? 'left' : 'right',
+    fileSidebarOpen: (state): boolean => SIDEBAR_SIDES.some(side => state.sidebarLayout[side].active === 'files'),
+    activeAuxiliaryPanel: (state): Exclude<SidebarPanelId, 'files'> | null =>
+      [state.sidebarLayout.right.active, state.sidebarLayout.left.active].find(
+        (id): id is Exclude<SidebarPanelId, 'files'> => id !== null && id !== 'files',
+      ) ?? null,
+    activeSidebarPanel(): SidebarPanelId | null {
+      return this.activeAuxiliaryPanel ?? (this.fileSidebarOpen ? 'files' : null)
+    },
     confirmationDialogOpen: (): boolean => Boolean(useMessageDialogStore().current),
     confirmationDialogTitle: (): string => useMessageDialogStore().current?.options.title ?? '',
     confirmationDialogMessage: (): string => useMessageDialogStore().current?.options.message ?? '',
@@ -949,31 +955,61 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.saveAiAssistantState()
     },
 
-    setActiveSidebarPanel(id: SidebarPanelId | null) {
-      this.activeSidebarPanel = id
-      if (id === 'files') this.fileSidebarOpen = true
-      else if (id === null) {
-        this.fileSidebarOpen = false
-        this.activeAuxiliaryPanel = null
-      } else this.activeAuxiliaryPanel = id
+    openSidebarPanel(id: SidebarPanelId) {
+      const group = this.sidebarLayout[this.sidebarSideFor(id)]
+      if (group.active === id) return
+      group.active = id
       this.saveWorkspaceMeta().catch(() => {})
     },
 
-    setFileSidebarOpen(open: boolean) {
-      this.fileSidebarOpen = open
-      this.activeSidebarPanel = this.activeAuxiliaryPanel || (open ? 'files' : null)
-      this.saveWorkspaceMeta().catch(() => {})
-    },
-
-    setActiveAuxiliaryPanel(id: 'outline' | 'ai' | 'graph' | null) {
-      this.activeAuxiliaryPanel = id
-      this.activeSidebarPanel = id || (this.fileSidebarOpen ? 'files' : null)
+    closeSidebarPanel(id: SidebarPanelId) {
+      const group = this.sidebarLayout[this.sidebarSideFor(id)]
+      if (group.active !== id) return
+      group.active = null
       this.saveWorkspaceMeta().catch(() => {})
     },
 
     toggleSidebarPanel(id: SidebarPanelId) {
-      if (id === 'files') this.setFileSidebarOpen(!this.fileSidebarOpen)
-      else this.setActiveAuxiliaryPanel(this.activeAuxiliaryPanel === id ? null : id)
+      if (this.sidebarLayout[this.sidebarSideFor(id)].active === id) this.closeSidebarPanel(id)
+      else this.openSidebarPanel(id)
+    },
+
+    moveSidebarPanel(id: SidebarPanelId, side: SidebarSide, before: SidebarPanelId | null) {
+      const sourceSide = this.sidebarSideFor(id)
+      const source = this.sidebarLayout[sourceSide]
+      const destination = this.sidebarLayout[side]
+      if (id === before || (before !== null && !destination.items.includes(before))) return
+      const items = destination.items.filter(item => item !== id)
+      items.splice(before === null ? items.length : items.indexOf(before), 0, id)
+      if (side === sourceSide && items.every((item, index) => item === source.items[index])) return
+      if (side !== sourceSide) {
+        source.items = source.items.filter(item => item !== id)
+        if (source.active === id) {
+          source.active = null
+          destination.active = id
+        }
+      }
+      destination.items = items
+      this.saveWorkspaceMeta().catch(() => {})
+    },
+
+    // Compatibility entry points; the legacy metadata is a projection only.
+    setActiveSidebarPanel(id: SidebarPanelId | null) {
+      if (id) this.openSidebarPanel(id)
+      else {
+        for (const side of SIDEBAR_SIDES) this.sidebarLayout[side].active = null
+        this.saveWorkspaceMeta().catch(() => {})
+      }
+    },
+
+    setFileSidebarOpen(open: boolean) {
+      if (open) this.openSidebarPanel('files')
+      else this.closeSidebarPanel('files')
+    },
+
+    setActiveAuxiliaryPanel(id: Exclude<SidebarPanelId, 'files'> | null) {
+      if (id) this.openSidebarPanel(id)
+      else if (this.activeAuxiliaryPanel) this.closeSidebarPanel(this.activeAuxiliaryPanel)
     },
 
     setOutlineExpandedHeadingIds(sourceKey: string, ids: string[]) {
@@ -1744,10 +1780,8 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.activeSystemPage = null
       this.watchedWorkspaceId = null
       this.openedTextFileContents = {}
-      this.activeSidebarPanel = DEFAULT_ACTIVE_SIDEBAR_PANEL
+      this.sidebarLayout = createSidebarLayout()
       this.resetAiAssistantState()
-      this.fileSidebarOpen = true
-      this.activeAuxiliaryPanel = null
       this.selectedPaths = []
       this.expandedDirs = []
       this.noteOrder = {}
@@ -1878,9 +1912,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.activeTabId = ''
         this.activeSystemPage = null
         this.openedTextFileContents = {}
-        this.activeSidebarPanel = DEFAULT_ACTIVE_SIDEBAR_PANEL
-        this.fileSidebarOpen = true
-        this.activeAuxiliaryPanel = null
+        this.sidebarLayout = createSidebarLayout()
         this.fileSortMode = 'name'
         this.fileCreationTimes = {}
         this.trashedFileCreationTimes = {}
@@ -1911,16 +1943,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         ? metaResult.data.outlineExpandedHeadingIds || {}
         : {}
       this.openedTextFileContents = {}
-      this.activeSidebarPanel = resolveActiveSidebarPanel(
-        metaResult.data.activeSidebarPanel,
-        metaResult.data.sidebarPanels,
-      )
-      this.fileSidebarOpen = typeof metaResult.data.fileSidebarOpen === 'boolean'
-        ? metaResult.data.fileSidebarOpen : this.activeSidebarPanel !== null
-      const auxiliary = metaResult.data.activeAuxiliaryPanel
-      this.activeAuxiliaryPanel = auxiliary === null || auxiliary === 'ai' || auxiliary === 'outline' || auxiliary === 'graph'
-        ? auxiliary : this.activeSidebarPanel === 'ai' || this.activeSidebarPanel === 'outline' || this.activeSidebarPanel === 'graph'
-          ? this.activeSidebarPanel : null
+      this.sidebarLayout = restoreSidebarLayout(metaResult.data)
       this.fileSortMode = metaResult.data.fileSortMode === 'created-asc' || metaResult.data.fileSortMode === 'created-desc'
         ? metaResult.data.fileSortMode
         : 'name'
@@ -1977,6 +2000,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         activeSidebarPanel: this.activeSidebarPanel,
         fileSidebarOpen: this.fileSidebarOpen,
         activeAuxiliaryPanel: this.activeAuxiliaryPanel,
+        sidebarLayout: this.sidebarLayout,
         activeFileRelativePath: this.activeFileRelativePath,
         fileSessions: this.fileSessions,
         outlineExpandedHeadingIds: this.outlineExpandedHeadingIds,

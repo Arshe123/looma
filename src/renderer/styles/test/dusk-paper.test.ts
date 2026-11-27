@@ -14,10 +14,10 @@ describe('暮纸主题与布局接线', () => {
     expect(css).toContain('color: var(--accent-contrast)')
   })
 
-  it('places theme selection in the footer and AI/outline after the document', () => {
+  it('places theme selection in the footer, separate from the dockable panels', () => {
     const app = component('App.vue')
     const sidebar = component('components/Sidebar.vue')
-    expect(app.indexOf('<MainContent />')).toBeLessThan(app.indexOf('<AiAssistant v-if='))
+    expect(app).toMatch(/<WorkspaceSidebars\b[^>]*>\s*<MainContent \/>\s*<\/WorkspaceSidebars>/)
     const footer = app.match(/<footer\b[^>]*>([\s\S]*?)<\/footer>/)?.[1] || ''
     expect(footer).toContain('<ThemeSwitcher />')
     expect(footer.indexOf('<BreadcrumbNavigation />')).toBeLessThan(footer.indexOf('<ThemeSwitcher />'))

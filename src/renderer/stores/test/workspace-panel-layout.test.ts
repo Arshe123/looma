@@ -26,6 +26,41 @@ describe('independent workspace panels', () => {
     expect(store.fileSidebarOpen).toBe(false)
   })
 
+  it('moves an open panel to the other side, replacing only that side’s open panel', () => {
+    const store = useWorkspaceStore()
+    store.toggleSidebarPanel('ai')
+    store.moveSidebarPanel('ai', 'left', 'files')
+    expect(store.sidebarLayout).toEqual({
+      left: { items: ['ai', 'files'], active: 'ai' },
+      right: { items: ['outline', 'graph'], active: null },
+    })
+    store.openSidebarPanel('graph')
+    store.moveSidebarPanel('files', 'right', null)
+    expect(store.sidebarLayout.right).toEqual({ items: ['outline', 'graph', 'files'], active: 'graph' })
+    store.openSidebarPanel('files')
+    expect(store.sidebarLayout.left.active).toBe('ai')
+    expect(store.sidebarLayout.right.active).toBe('files')
+    store.moveSidebarPanel('files', 'right', 'outline')
+    expect(store.sidebarLayout.right).toEqual({ items: ['files', 'outline', 'graph'], active: 'files' })
+  })
+
+  it('restores saved sides and explicit closed states before reading legacy fields', async () => {
+    const store = useWorkspaceStore()
+    store.activeWorkspaceId = 'test'
+    vi.spyOn(store, 'loadAiAssistantState').mockResolvedValue()
+    store.moveSidebarPanel('files', 'right', 'ai')
+    store.toggleSidebarPanel('files')
+    await store.saveWorkspaceMeta()
+    const [, meta] = vi.mocked(window.electronAPI.workspaceMeta.set).mock.lastCall!
+    expect(meta.sidebarLayout).toEqual({
+      left: { items: [], active: null },
+      right: { items: ['outline', 'files', 'ai', 'graph'], active: null },
+    })
+    window.electronAPI.workspaceMeta.get = vi.fn().mockResolvedValue({ success: true, data: { ...meta, fileSidebarOpen: true, activeAuxiliaryPanel: 'ai' } })
+    await store.loadWorkspaceMeta('test')
+    expect(store.sidebarLayout).toEqual(meta.sidebarLayout)
+  })
+
   it.each([
     [{ activeSidebarPanel: 'files' }, true, null],
     [{ activeSidebarPanel: 'ai' }, true, 'ai'],

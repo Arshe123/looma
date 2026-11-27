@@ -1,10 +1,8 @@
-import type { SidebarPanelId, SidebarPanelState } from './workspace-types'
+import type { SidebarPanelId, SidebarPanelState, WorkspaceMeta } from './workspace-types'
+import { createSidebarLayout, isSidebarPanelId, normalizeSidebarLayout, type SidebarLayout } from '@/shared/types/sidebar-layout'
 
-export const SIDEBAR_PANEL_IDS: SidebarPanelId[] = ['files', 'outline', 'ai', 'graph']
 export const DEFAULT_ACTIVE_SIDEBAR_PANEL: SidebarPanelId = 'files'
 
-export const isSidebarPanelId = (value: unknown): value is SidebarPanelId =>
-  typeof value === 'string' && SIDEBAR_PANEL_IDS.includes(value as SidebarPanelId)
 
 export const resolveActiveSidebarPanel = (
   activeSidebarPanel?: SidebarPanelId | null,
@@ -21,3 +19,11 @@ export const toggleActiveSidebarPanel = (
   current: SidebarPanelId | null,
   next: SidebarPanelId,
 ): SidebarPanelId | null => (current === next ? null : next)
+
+export const restoreSidebarLayout = (meta: WorkspaceMeta): SidebarLayout => {
+  const layout = normalizeSidebarLayout(meta.sidebarLayout)
+  if (layout) return layout
+  const active = resolveActiveSidebarPanel(meta.activeSidebarPanel, meta.sidebarPanels)
+  const auxiliary = meta.activeAuxiliaryPanel === undefined ? (active === 'files' ? null : active) : meta.activeAuxiliaryPanel
+  return createSidebarLayout(meta.fileSidebarOpen ?? (active !== null), auxiliary)
+}

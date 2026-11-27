@@ -1,4 +1,5 @@
 import { normalizeDir } from './workspace-utils'
+import { normalizeSidebarLayout } from '@/shared/types/sidebar-layout'
 import { getFilePathsFromTabs, normalizeWorkspaceTabs } from './workspace-tab-utils'
 import type { EditorSession, SidebarPanelId, WorkspaceMeta, WorkspaceTab } from './workspace-types'
 
@@ -16,6 +17,7 @@ interface BuildWorkspaceMetaInput {
   activeSidebarPanel?: SidebarPanelId | null
   fileSidebarOpen?: boolean
   activeAuxiliaryPanel?: 'outline' | 'ai' | 'graph' | null
+  sidebarLayout?: WorkspaceMeta['sidebarLayout']
   fileSortMode?: 'name' | 'created-asc' | 'created-desc'
   fileCreationTimes?: Record<string, number>
   trashedFileCreationTimes?: Record<string, { restoreTo: string; entries: Record<string, number> }>
@@ -75,6 +77,7 @@ export const buildWorkspaceMetaPayload = (input: BuildWorkspaceMetaInput) => {
     activeSidebarPanel: input.activeSidebarPanel,
     fileSidebarOpen: input.fileSidebarOpen,
     activeAuxiliaryPanel: input.activeAuxiliaryPanel,
+    sidebarLayout: normalizeSidebarLayout(input.sidebarLayout),
     fileSortMode: input.fileSortMode,
     fileCreationTimes: { ...input.fileCreationTimes },
     trashedFileCreationTimes: JSON.parse(JSON.stringify(input.trashedFileCreationTimes || {})),

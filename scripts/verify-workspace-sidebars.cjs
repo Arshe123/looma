@@ -18,6 +18,7 @@ else delete process.env.VITE_DEV_SERVER_URL
 process.env.RAG_SERVICE_URL = 'http://127.0.0.1:1'
 const workspace = fs.realpathSync(root) + '/workspace'
 fs.mkdirSync(workspace)
+fs.writeFileSync(path.join(workspace, 'blank.md'), '')
 const appMeta = path.join(root, 'appData', 'workspace-meta', 'looma')
 fs.mkdirSync(appMeta, { recursive: true })
 fs.writeFileSync(path.join(appMeta, 'workspaces.json'), JSON.stringify({
@@ -104,6 +105,78 @@ async function main() {
   assert.deepEqual(await order('right'), ['graph', 'files', 'outline'])
   assert.equal(await pane('files'), 'workspace-sidebar-right')
 
+  const layout = () => run(`(() => {
+    const root = document.querySelector('.workspace-layout');
+    const width = selector => root.querySelector(selector)?.getBoundingClientRect().width ?? 0;
+    return {
+      center: width('.workspace-document'), files: width('[data-sidebar-pane="files"]'), ai: width('[data-sidebar-pane="ai"]'),
+      usable: root.clientWidth - parseFloat(getComputedStyle(root).paddingRight)
+        - width('[data-sidebar-toolbar="left"]') - width('[data-sidebar-toolbar="right"]'),
+    };
+  })()`)
+  async function assertExpanded(equal = true) {
+    const { center, files, ai, usable } = await layout()
+    assert.equal(center, 0, 'empty editor must not take up space')
+    assert.ok(files > 0 && ai > 0 && files + ai >= usable - 16, 'both panels must share the available space')
+    if (equal) assert.ok(Math.abs(files - ai) <= 1, 'panels should start at equal widths')
+  }
+  async function dragExpandedDivider(delta) {
+    const { x, y, cursor } = await run(`(() => {
+      const left = document.querySelector('[data-sidebar-pane="ai"]').getBoundingClientRect();
+      const right = document.querySelector('[data-sidebar-pane="files"]').getBoundingClientRect();
+      const x = Math.round((left.right + right.left) / 2), y = Math.round(left.top + 60);
+      return { x, y, cursor: getComputedStyle(document.elementFromPoint(x, y)).cursor };
+    })()`)
+    assert.equal(cursor, 'col-resize', 'the actual gap between the panels must be draggable')
+    const before = await layout()
+    await debug.sendCommand('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', buttons: 1, clickCount: 1, x, y })
+    await debug.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, x: x + delta, y })
+    const during = await layout()
+    await debug.sendCommand('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', buttons: 0, clickCount: 1, x: x + delta, y })
+    assert.ok(Math.abs(during.ai - before.ai - delta) <= 1, 'left panel follows the pointer while dragging')
+    assert.ok(Math.abs(during.files - before.files + delta) <= 1, 'right panel takes the remaining space')
+    assert.deepEqual(await layout(), during, 'the divider stays in place after release')
+    await assertExpanded(false)
+  }
+  await assertExpanded()
+  await run(`document.querySelector(${JSON.stringify(selector('ai'))}).click()`)
+  const single = await layout()
+  assert.equal(single.ai, 0)
+  assert.ok(single.files >= single.usable - 1, 'a single open panel must fill the available space')
+  await run(`document.querySelector(${JSON.stringify(selector('files'))}).click()`)
+  assert.deepEqual(await layout().then(({ center, ai, files }) => [center, ai, files]), [0, 0, 0])
+  await run(`document.querySelector(${JSON.stringify(selector('ai'))}).click()`)
+  await run(`document.querySelector(${JSON.stringify(selector('files'))}).click()`)
+
+  const blankTab = '[data-document-tab="file:blank.md"]'
+  const openBlankNote = async () => {
+    await until(() => run(`Boolean(document.querySelector('[data-sidebar-pane="files"] [title="blank.md"]'))`), 'blank note in file tree')
+    await run(`document.querySelector('[data-sidebar-pane="files"] [title="blank.md"]').click()`)
+    await until(() => run(`Boolean(document.querySelector('${blankTab}')?.getBoundingClientRect().width)`), 'blank note tab visible')
+  }
+  await openBlankNote()
+  const editing = await layout()
+  assert.ok(editing.center >= 360, 'an open blank note is still editor content')
+  await run(`document.querySelector('${blankTab} button').click()`)
+  await until(() => run(`!document.querySelector('${blankTab}')`), 'last tab closed')
+  await assertExpanded()
+  await dragExpandedDivider(80)
+  const resized = await layout()
+  const settingsTab = '[data-document-tab="system:settings"]'
+  await run(`document.querySelector('button[title="系统设置"]').click()`)
+  await until(() => run(`Boolean(document.querySelector('${settingsTab}')?.getBoundingClientRect().width)`), 'settings opens from expanded layout')
+  assert.deepEqual(await layout(), editing)
+  await run(`document.querySelector('${settingsTab} button').click()`)
+  await until(() => run(`!document.querySelector('${settingsTab}')`), 'settings closed')
+  assert.deepEqual(await layout(), resized, 'closing settings restores the adjusted split')
+  win.setContentSize(950, 650)
+  await until(() => run('window.innerWidth === 950'), 'narrow window')
+  await dragExpandedDivider(-60)
+  win.setContentSize(1280, 770)
+  await until(() => run('window.innerWidth === 1280'), 'wide window')
+  await openBlankNote()
+  assert.deepEqual(await layout(), editing, 'opening content must restore the normal panel widths')
+
   win.setContentSize(950, 650)
   await until(() => run(`getComputedStyle(document.querySelector('[data-sidebar-pane="ai"]')).position === 'absolute'`), 'narrow left floating panel')
   assert.equal(await run(`getComputedStyle(document.querySelector('[data-sidebar-pane="files"]')).position`), 'relative')
@@ -167,7 +240,7 @@ async function main() {
   }
   assert.equal(await pane('files'), 'workspace-sidebar-left')
   assert.equal(await run(`!!document.querySelector('[data-sidebar-toolbar="right"]')`), false)
-  console.log('PASS legacy layout, DOM drag/drop and empty rail, AI composer identity/draft, same-side reorder, narrow resize, keyboard focus, metadata IPC and reload')
+  console.log('PASS empty editor reflow and width restoration, legacy layout, DOM drag/drop and empty rail, AI composer identity/draft, same-side reorder, narrow resize, keyboard focus, metadata IPC and reload')
 }
 
 main().then(() => finish(0)).catch(error => { console.error(error); finish(1) })

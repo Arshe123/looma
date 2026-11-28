@@ -14,6 +14,7 @@ import SidebarToolbar from './SidebarToolbar.vue'
 const props = defineProps<{ editorOnly: boolean }>()
 const store = useWorkspaceStore()
 const externalDocuments = useExternalDocumentsStore()
+const expandSidebars = computed(() => !props.editorOnly && !store.tabs.length && !externalDocuments.documents.length)
 const components = {
   files: FileTree,
   outline: OutlinePanel,
@@ -41,8 +42,10 @@ function visible(side: SidebarSide): SidebarPanelId | null {
   const id = store.sidebarLayout[side].active
   return externalDocuments.activeId && (id === 'ai' || id === 'graph') ? null : id
 }
+const splitExpandedSpace = computed(() => expandSidebars.value && !!visible('left') && !!visible('right'))
+const expandedLeftShare = ref(0.5)
 const floating = computed<SidebarSide | null>(() => {
-  if (props.editorOnly || viewport.value > narrowBreakpoint) return null
+  if (expandSidebars.value || props.editorOnly || viewport.value > narrowBreakpoint) return null
   const left = visible('left')
   const right = visible('right')
   if (right && right !== 'files') return 'right'
@@ -88,11 +91,14 @@ function clearDrag() { dragged.value = null }
 function panelSide(id: SidebarPanelId) { return props.editorOnly ? 'right' : store.sidebarSideFor(id) }
 function showToolbar(side: SidebarSide) { return !props.editorOnly && (railWidth(side) > 0 || dragged.value !== null) }
 function canResize(side: SidebarSide) {
+  if (expandSidebars.value) return false
   const active = visible(side)
   return active !== null || (!props.editorOnly && !store.sidebarLayout[side].active && store.sidebarLayout[side].items.includes('files'))
 }
 
-let resize: { side: SidebarSide; panel: SidebarPanelId; x: number; width: number; cursor: string; userSelect: string } | null = null
+type ResizeTarget = { side: SidebarSide; panel: SidebarPanelId; width: number }
+  | { side: 'expanded'; width: number; total: number }
+let resize: (ResizeTarget & { x: number; cursor: string; userSelect: string }) | null = null
 let changedWidth = false
 function stopResize() {
   if (!resize) return
@@ -103,13 +109,18 @@ function stopResize() {
   window.removeEventListener('pointermove', moveResize)
   window.removeEventListener('pointerup', stopResize)
   window.removeEventListener('pointercancel', stopResize)
-  if (changedWidth) {
+  if (side !== 'expanded' && changedWidth) {
     localStorage.setItem(side === 'left' ? SIDEBAR_WIDTH_STORAGE_KEY : rightWidthKey,
       String(Math.round(preferred.value[side] + (side === 'left' ? SIDEBAR_TOOLBAR_WIDTH : 0))))
   }
 }
 function moveResize(event: PointerEvent) {
   if (!resize) return
+  if (resize.side === 'expanded') {
+    const share = (resize.width + event.clientX - resize.x) / resize.total
+    expandedLeftShare.value = Math.max(0.2, Math.min(0.8, share))
+    return
+  }
   const { side, panel, x, width } = resize
   if (panelSide(panel) !== side || (visible(side) !== panel && !(panel === 'files' && canResize(side) && !visible(side)))) {
     stopResize()
@@ -137,12 +148,22 @@ function moveResize(event: PointerEvent) {
   changedWidth = true
   if (panel === 'files') store.openSidebarPanel('files')
 }
-function startResize(event: PointerEvent, side: SidebarSide) {
+function startResize(event: PointerEvent, side: SidebarSide | 'expanded') {
   if (event.button !== 0) return
+  let target: ResizeTarget
+  if (side === 'expanded') {
+    const paneWidth = (side: SidebarSide) => layoutRoot.value?.querySelector(`#workspace-sidebar-${side}`)?.getBoundingClientRect().width ?? 0
+    const width = paneWidth('left')
+    const total = width + paneWidth('right')
+    if (total <= 0) return
+    target = { side, width, total }
+  } else {
+    target = { side, panel: visible(side) ?? 'files', width: widths.value[side] }
+  }
   event.preventDefault()
   stopResize()
   resize = {
-    side, panel: visible(side) ?? 'files', x: event.clientX, width: widths.value[side],
+    ...target, x: event.clientX,
     cursor: document.body.style.cursor, userSelect: document.body.style.userSelect,
   }
   changedWidth = false
@@ -152,9 +173,14 @@ function startResize(event: PointerEvent, side: SidebarSide) {
   window.addEventListener('pointerup', stopResize)
   window.addEventListener('pointercancel', stopResize)
 }
-function windowResize() { viewport.value = window.innerWidth }
+function windowResize() {
+  if (resize?.side === 'expanded') stopResize()
+  viewport.value = window.innerWidth
+}
 function cancelInteraction() { clearDrag(); stopResize() }
 watch(() => store.activeWorkspaceId, cancelInteraction)
+watch(expandSidebars, stopResize)
+watch(splitExpandedSpace, () => { if (resize?.side === 'expanded') stopResize() })
 onMounted(() => {
   window.addEventListener('resize', windowResize)
   window.addEventListener('blur', cancelInteraction)
@@ -169,7 +195,8 @@ onUnmounted(() => {
 <template>
   <div ref="layoutRoot" class="workspace-layout relative flex flex-1 min-h-0 overflow-hidden pr-3">
     <div v-for="side in SIDEBAR_SIDES" :key="side" class="relative flex min-h-0 shrink-0"
-      :class="side === 'right' ? 'order-2 flex-row-reverse' : 'order-0'">
+      :class="[side === 'right' ? 'order-2 flex-row-reverse' : 'order-0', { 'flex-1 min-w-0': expandSidebars && visible(side) }]"
+      :style="splitExpandedSpace ? { flexBasis: `${railWidth(side)}px`, flexGrow: side === 'left' ? expandedLeftShare : 1 - expandedLeftShare } : undefined">
       <SidebarToolbar v-if="showToolbar(side)" :side="side" :items="store.sidebarLayout[side].items"
         :active="visible(side)" :dragged="dragged" :outline-available="outlineAvailable"
         @toggle="store.toggleSidebarPanel" @drag="dragged = $event" @move="move">
@@ -181,20 +208,24 @@ onUnmounted(() => {
           visible(side) && visible(side) !== 'files' ? 'auxiliary-panel' : '',
           floating === side ? 'sidebar-floating absolute inset-y-0 z-30' : 'relative',
           props.editorOnly ? 'editor-only-outline' : '',
+          expandSidebars ? 'flex-1 min-w-0' : '',
         ]" class="min-h-0 shrink-0"
         :style="{
-          width: `${widths[side]}px`,
-          [side === 'left' ? 'marginRight' : 'marginLeft']: floating === side ? '0' : `${RESIZER_WIDTH}px`,
+          width: expandSidebars ? undefined : `${widths[side]}px`,
+          [side === 'left' ? 'marginRight' : 'marginLeft']: expandSidebars || floating === side ? '0' : `${RESIZER_WIDTH}px`,
           [side]: floating === side ? `${railWidth(side)}px` : undefined,
         }" :aria-label="side === 'left' ? '左侧面板' : '右侧面板'">
-        <div class="sidebar-resizer absolute inset-y-0 z-10 w-2"
+        <div v-if="!expandSidebars" class="sidebar-resizer absolute inset-y-0 z-10 w-2"
           :class="side === 'right' ? '-left-2' : '-right-2'"
           :title="visible(side) === 'files' ? '拖动调整文件树宽度' : '拖动调整辅助面板宽度'"
           @pointerdown="startResize($event, side)" />
         <div :id="`workspace-sidebar-${side}`" class="h-full min-h-0 overflow-hidden rounded-[15px] bg-panel" />
       </aside>
     </div>
-    <div class="order-1 flex flex-1 min-w-0"><slot /></div>
+    <div v-if="splitExpandedSpace" class="sidebar-resizer order-1 shrink-0" :style="{ width: `${RESIZER_WIDTH}px` }"
+      title="拖动调整左右面板宽度" @pointerdown="startResize($event, 'expanded')" />
+    <!-- Keep MainContent mounted for global shortcuts and note navigation. -->
+    <div v-show="!expandSidebars" class="order-1 flex flex-1 min-w-0"><slot /></div>
     <!-- The targets are in this same subtree and are only connected after mount. -->
     <Teleport v-for="id in SIDEBAR_PANEL_IDS" :key="id" defer :to="`#workspace-sidebar-${panelSide(id)}`">
       <component :is="components[id]" v-if="visible(panelSide(id)) === id" />

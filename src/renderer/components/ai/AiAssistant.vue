@@ -7,6 +7,7 @@ import { useAiAssistantStore } from '@/renderer/stores/ai-assistant'
 import { normalizeAiAssistantSourcePath } from '@/renderer/stores/workspace-ai-utils'
 import type { AiAssistantMessage, AiAssistantMessageAction } from '@/renderer/stores/workspace'
 import { getChatContextWindowTokens } from '@/shared/utils/app-settings'
+import { dispatchOpenNoteRef, parseWorkspaceNoteLinkHref } from '@/shared/utils/note-link-ref'
 import AgentMemoryUpdateNotice from './AgentMemoryUpdateNotice.vue'
 import AgentContextUsageRing from './AgentContextUsageRing.vue'
 import AiMarkdown from './AiMarkdown.vue'
@@ -130,6 +131,19 @@ const openAgentRagSource = (source: AgentRagSourceDisplayItem) => {
     return
   }
   workspaceStore.openFileTab(path)
+}
+
+const handleChatMarkdownLink = (event: MouseEvent) => {
+  if (event.button > 1 || !(event.target instanceof Element) || !(event.currentTarget instanceof HTMLElement)) return
+  const href = event.target.closest('.ai-markdown a[href]')?.getAttribute('href')
+  if (!href || /^https?:\/\//i.test(href)) return
+
+  // 非网页链接不能回退成相对于 Electron 页面（或开发服务器）的导航。
+  event.preventDefault()
+  const workspaceId = event.currentTarget.dataset.chatWorkspaceId
+  if (!workspaceId || workspaceId !== workspaceStore.activeWorkspaceId) return
+  const link = parseWorkspaceNoteLinkHref(href)
+  if (link) dispatchOpenNoteRef({ ...link, workspaceId })
 }
 
 const appendMessage = (role: 'assistant' | 'user' | 'system', text: string, actions?: AiAssistantMessageAction[], meta?: { aiName?: string }) => {
@@ -526,6 +540,9 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
             </div>
 
             <div
+              :data-chat-workspace-id="message.role === 'assistant' ? workspaceStore.activeWorkspaceId : undefined"
+              @click="message.role === 'assistant' && handleChatMarkdownLink($event)"
+              @auxclick="message.role === 'assistant' && handleChatMarkdownLink($event)"
               :class="[
                 'break-words text-sm leading-6 select-text',
                 message.role === 'assistant' ? 'mx-auto max-w-[760px] px-1 py-1 text-text-main' : '',

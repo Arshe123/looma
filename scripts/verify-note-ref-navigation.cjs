@@ -26,6 +26,45 @@ app.whenReady().then(async () => {
  }
  win.webContents.on('console-message', (_e, level, message) => { if(level >= 2) console.log('renderer:',message) })
  try {
+  if (process.argv.includes('--chat')) {
+   const opened = []
+   win.webContents.setWindowOpenHandler(({url}) => { opened.push(url); return {action:'deny'} })
+   await win.loadURL('http://127.0.0.1:5189/scripts/test/note-ref-navigation.html?chat')
+   win.webContents.debugger.attach('1.3')
+   win.show()
+   await focusWindow()
+   await run('document.fonts.ready')
+   const chatReady = 'document.querySelectorAll(".ai-markdown a").length === 5 && document.querySelector(".ai-markdown .looma-mermaid-preview img")?.naturalWidth > 0'
+   for(let i=0;i<100 && !await run(chatReady);i++) await wait(100)
+   assert.ok(await run(chatReady),'chat renders the Mermaid diagram and note links')
+   const click = async index => {
+    const point = await run(`(()=>{const r=document.querySelectorAll('.ai-markdown a')[${index}].getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`)
+    await mouse({type:'mouseDown',button:'left',clickCount:1,...point})
+    await mouse({type:'mouseUp',button:'left',clickCount:1,...point})
+   }
+   await click(1); await click(2); await click(3)
+   assert.deepEqual(opened,['https://example.invalid/wiki?id=1#target'])
+   assert.deepEqual(await run('checks'),[])
+   await click(0)
+   const headingGeometry = `(()=>{const h=document.querySelector('.tiptap h2'), pane=h?.closest('.overflow-y-auto');return {trace, top:pane?.scrollTop, height:pane?.clientHeight, delta:h&&pane?h.getBoundingClientRect().top-pane.getBoundingClientRect().top:null}})()`
+   const isAligned = ({top,delta}) => top>400 && delta!==null && Math.abs(delta)<100
+   let geometry = await run(headingGeometry)
+   for(let i=0;i<60 && !isAligned(geometry);i++) { await wait(100); geometry = await run(headingGeometry) }
+   assert.deepEqual(await run('checks'),[{workspaceId:'isolated',path:'targets/目标 笔记.md',strict:true}])
+   assert.equal(await run('store.activeFileRelativePath'),'targets/目标 笔记.md')
+   assert.ok(await run('reads.some(r => r.path === "/isolated/targets/目标 笔记.md")'))
+   assert.ok(isAligned(geometry),`target heading must be visible, not just the correct tab: ${JSON.stringify(geometry)}`)
+   await run(`window.dispatchEvent(new CustomEvent('looma:open-note-ref',{detail:{workspaceId:'other',relativePath:'targets/未打开.md'}}))`)
+   assert.equal(await run('checks.length'),1,'a different workspace must not resolve in the current window')
+   await click(4)
+   const atTextLine = `(()=>{const pane=document.querySelector('.cm-scroller');const line=[...(pane?.querySelectorAll('.cm-line')||[])].find(el=>el.textContent==='纯文本第 80 行');return pane?.scrollTop>500 && !!line && Math.abs(line.getBoundingClientRect().top-pane.getBoundingClientRect().top)<70})()`
+   for(let i=0;i<60 && !await run(atTextLine);i++) await wait(100)
+   assert.equal(await run('store.activeFileRelativePath'),'targets/纯文本.txt')
+   assert.ok(await run(atTextLine),'the first line of a .txt range must be visible near the top')
+   console.log('PASS chat workspace-root click, uncached note read, heading scroll, invalid links, unchanged external URL and Mermaid diagram')
+   win.webContents.debugger.detach();win.destroy();fs.rmSync(profile,{recursive:true,force:true});app.exit(0)
+   return
+  }
   await win.loadURL('http://127.0.0.1:5189/scripts/test/note-ref-navigation.html')
   win.webContents.debugger.attach('1.3')
   for(let i=0;i<100 && !await run('window.ready?.()');i++) await wait(100)
@@ -93,8 +132,10 @@ app.whenReady().then(async () => {
   console.log('PASS cached-target line range, reactivated hover, real preview chunk-read path and fully encoded Chinese anchor')
   for(const [mode,chunked] of [['editor',false],['split',false],['preview',true]]) {
    await run(`(()=>{const path='targets/'+${JSON.stringify(mode)}+'-'+${chunked}+'.md';store.openedTextFileContents[path]={content:targetContent,loadedContent:targetContent,isLoading:false,isPartial:false,isLoadingMore:false,loadRequestId:1,useChunkedPreview:${chunked}};store.fileSessions[path]={markdown:{viewMode:${JSON.stringify(mode)},splitRatio:0.5}};window.dispatchEvent(new CustomEvent('looma:open-note-ref',{detail:{relativePath:path,anchor:{kind:'line',line:123}}}))})()`)
-   await wait(1400)
-   const positions = await run(`({source:document.querySelector('.cm-scroller')?.scrollTop,rich:document.querySelector('.tiptap')?.closest('.overflow-y-auto')?.scrollTop,chunked:document.querySelector('.chunked-markdown-editor .cm-scroller')?.scrollTop})`)
+   const readPositions = () => run(`({source:document.querySelector('.cm-scroller')?.scrollTop,rich:document.querySelector('.tiptap')?.closest('.overflow-y-auto')?.scrollTop,chunked:document.querySelector('.chunked-markdown-editor .cm-scroller')?.scrollTop})`)
+   const ready = ({source,rich,chunked:continuous}) => (mode==='preview' || source>1000) && (mode!=='split' || rich>1000) && (!chunked || continuous>1000)
+   let positions = await readPositions()
+   for(let i=0;i<50 && !ready(positions);i++) { await wait(100); positions = await readPositions() }
    console.log('MODE',mode,chunked,positions)
    if(mode!=='preview') assert.ok(positions.source>1000,'source view receives line navigation after mounting')
    if(mode==='split') assert.ok(positions.rich>1000,'split preview also receives line navigation')

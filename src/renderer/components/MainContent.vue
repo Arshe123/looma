@@ -22,6 +22,7 @@ import { parseMarkdownOutline } from '@/shared/utils/markdown-outline'
 import {
   OPEN_NOTE_REF_EVENT,
   isHeadingAnchorMatch,
+  type OpenNoteRefEventDetail,
 } from '@/shared/utils/note-link-ref'
 import { matchesAppShortcut } from '@/shared/utils/app-shortcuts'
 
@@ -139,19 +140,34 @@ const jumpToHeading = (event: Event) => {
 }
 
 const openNoteRef = async (event: Event) => {
-  const detail = (event as CustomEvent<{ relativePath: string; anchor?: { kind: string; text?: string; line?: number; start?: number } }>).detail
+  const detail = (event as CustomEvent<OpenNoteRefEventDetail>).detail
   if (!detail?.relativePath) return
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (detail.workspaceId !== undefined && detail.workspaceId !== workspaceId) return
+  const loadRequestId = workspaceStore.aiAssistantLoadRequestId
+  const scopeIsCurrent = () => workspaceStore.activeWorkspaceId === workspaceId
+    && (detail.workspaceId === undefined || workspaceStore.aiAssistantLoadRequestId === loadRequestId)
   const relativePath = detail.relativePath
 
+  if (detail.workspaceId) {
+    const target = await window.electronAPI.fs.isFile(detail.workspaceId, relativePath, true).catch(() => null)
+    if (!scopeIsCurrent()) return
+    if (!target?.success || target.data !== true) {
+      workspaceStore.setError(`无法打开笔记：${relativePath} 不存在或不可访问。`)
+      return
+    }
+  }
+
   workspaceStore.openFileTab(relativePath)
-  const result = await workspaceStore.ensureTextFileFullyLoaded(relativePath)
-  if (!result.success) return
+  const result = await workspaceStore.ensureTextFileFullyLoaded(relativePath, { shouldContinue: scopeIsCurrent })
+  if (!result.success || !scopeIsCurrent()) return
 
   // 等待编辑器组件挂载并拿到内容
   await nextTick()
   await new Promise<void>((resolve) => {
     const startedAt = Date.now()
     const waitEditor = () => {
+      if (!scopeIsCurrent()) return resolve()
       const editor = editorRefs.value[relativePath]
       if (editor && editor.isNavigationReady?.() !== false && workspaceStore.openedTextFileContents[relativePath] && !workspaceStore.openedTextFileContents[relativePath].isPartial) {
         resolve()
@@ -166,6 +182,7 @@ const openNoteRef = async (event: Event) => {
     waitEditor()
   })
 
+  if (!scopeIsCurrent()) return
   const editor = editorRefs.value[relativePath]
   if (!editor) return
   const content = workspaceStore.openedTextFileContents[relativePath]?.content || ''
@@ -185,7 +202,7 @@ const openNoteRef = async (event: Event) => {
   }
   if (anchor?.kind === 'heading' && anchor.text) {
     const outline = parseMarkdownOutline(content)
-    const heading = outline.find((item) => isHeadingAnchorMatch(anchor.text as string, item.text))
+    const heading = outline.find((item) => isHeadingAnchorMatch(anchor.text, item.text))
     if (heading && typeof editor.scrollToHeading === 'function') {
       editor.scrollToHeading(heading)
     }

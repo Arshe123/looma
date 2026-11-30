@@ -130,8 +130,8 @@ ipcMain.handle('fs:showItemInFolder', async (_, workspaceId: string, relativePat
   return { success: true };
 });
 
-ipcMain.handle('fs:isFile', async (_, workspaceId: string, targetRelativePath: string) => {
+ipcMain.handle('fs:isFile', async (_, workspaceId: string, targetRelativePath: string, strictWorkspace?: boolean) => {
   const workspacePath = await getWorkspacePathById(workspaceId);
   if (!workspacePath) return { success: false, error: 'Workspace not found' };
-  return await fileSystemService.isFile(workspacePath, targetRelativePath);
+  return await fileSystemService.isFile(workspacePath, targetRelativePath, strictWorkspace === true);
 });

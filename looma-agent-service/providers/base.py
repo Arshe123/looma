@@ -98,7 +98,8 @@ class BaseChatProvider(ABC):
                 role="user",
                 content=(
                     "上一个响应的 content 为空或不符合约定。请重新生成，并严格按同一 schema "
-                    "仅输出一个 JSON（json）object；不要输出 Markdown、代码围栏、DSML 或解释。"
+                    "仅输出一个 JSON（json）object；不要在 JSON 外输出 Markdown、代码围栏、DSML 或解释。"
+                    "用于展示的 Markdown 只能写在 final 的 answer 字符串内。"
                 ),
             ))
             second_response = await request(repair_messages)

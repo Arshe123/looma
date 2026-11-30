@@ -9,6 +9,21 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true })))
 })
 
+it('only validates ordinary visible files for workspace-scoped chat navigation', async () => {
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'looma-note-link-'))
+  directories.push(parent)
+  const root = path.join(parent, 'workspace')
+  await fs.mkdir(path.join(root, '.looma'), { recursive: true })
+  await fs.writeFile(path.join(root, '真实 笔记.md'), 'ordinary note')
+  await fs.writeFile(path.join(root, '.looma', 'private.md'), 'internal note')
+  await fs.writeFile(path.join(parent, 'other.md'), 'outside workspace')
+  await fs.symlink(parent, path.join(root, 'linked'), 'junction')
+  expect(await fileSystemService.isFile(root, '真实 笔记.md', true)).toEqual({ success: true, data: true })
+  for (const target of ['linked/other.md', '../other.md', '.looma/private.md', 'missing.md']) {
+    expect((await fileSystemService.isFile(root, target, true)).data).not.toBe(true)
+  }
+})
+
 it('enumerates every visible note and reports empty nested directories for graph watching', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'looma-note-inventory-'))
   directories.push(root)

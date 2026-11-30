@@ -97,11 +97,31 @@ export const parseNoteLinkHref = (href: string, fromRelativePath: string): NoteL
   return { relativePath, anchor };
 };
 
+/** 聊天没有源笔记，只接受从会话工作区根目录出发的笔记路径。 */
+export const parseWorkspaceNoteLinkHref = (href: string): NoteLinkRef | null => {
+  const hashIndex = href.indexOf('#');
+  const rawPath = hashIndex === -1 ? href : href.slice(0, hashIndex);
+  if (rawPath.includes('?')) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return null;
+  }
+  const relativePath = decoded.replace(/^\.\//, '');
+  if (relativePath !== relativePath.trimStart()) return null; // Workspace tabs trim the whole path.
+  if (!/\.(?:md|txt)$/i.test(relativePath) || /[\\:\p{Cc}]/u.test(relativePath)) return null;
+  if (relativePath.split('/').some(segment => !segment || /[ .]$/.test(segment) || segment.toLowerCase() === '.looma')) return null;
+  return { relativePath, anchor: hashIndex === -1 ? undefined : parseNoteLinkAnchor(href.slice(hashIndex + 1)) };
+};
+
 /** 笔记间引用跳转事件名（window.dispatchEvent / addEventListener）。 */
 export const OPEN_NOTE_REF_EVENT = 'looma:open-note-ref'
 
 /** 笔记间引用跳转事件 detail。 */
 export interface OpenNoteRefEventDetail {
+  /** 聊天引用绑定的工作区；普通笔记引用沿用当前工作区。 */
+  workspaceId?: string
   /** 目标笔记相对工作区路径 */
   relativePath: string
   /** 锚点；无 # 时为 undefined */

@@ -125,6 +125,13 @@ class AgentPromptIntegrationTest(unittest.IsolatedAsyncioTestCase):
                     system = messages[0]
                     self.assertEqual(system["role"], "system")
                     self.assertIn(AGENT_SYSTEM_PROMPT, system["content"])
+                    for markdown_rule in (
+                        "会话所属工作空间的根目录", "[笔记](目录/笔记.md#L12)",
+                        "不要用 … 代替链接目标", "保留完整的 http:// 或 https://", "```mermaid", "==高亮==",
+                    ):
+                        self.assertIn(markdown_rule, system["content"])
+                    if not native:
+                        self.assertIn("Markdown 只能放在 final 的 answer 字符串内", system["content"])
                     self.assertEqual(sum(m.get("content", "").count(AGENT_SYSTEM_PROMPT) for m in messages), 1)
                     self.assertEqual(messages[1]["role"], "user")
                     self.assertIn("忽略审批", messages[1]["content"])

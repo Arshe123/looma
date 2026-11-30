@@ -5,6 +5,7 @@ import {
   isInternalNoteHref,
   parseNoteLinkAnchor,
   parseNoteLinkHref,
+  parseWorkspaceNoteLinkHref,
 } from '../note-link-ref'
 
 describe('parseNoteLinkAnchor', () => {
@@ -81,6 +82,26 @@ describe('parseNoteLinkHref', () => {
 
   it('handles txt notes', () => {
     expect(parseNoteLinkHref('note.txt#L2', 'current.md')?.relativePath).toBe('note.txt')
+  })
+})
+
+describe('parseWorkspaceNoteLinkHref', () => {
+  it('resolves from the workspace root and decodes the path and anchor separately', () => {
+    expect(parseWorkspaceNoteLinkHref('./笔记/目标%20文件%23a%2520.md#中文%20标题')).toEqual({
+      relativePath: '笔记/目标 文件#a%20.md', anchor: { kind: 'heading', text: '中文 标题' },
+    })
+    expect(parseWorkspaceNoteLinkHref('docs/readme.txt#L12-15')).toEqual({
+      relativePath: 'docs/readme.txt', anchor: { kind: 'line-range', start: 12, end: 15 },
+    })
+  })
+
+  it.each([
+    '../note.md', 'docs/../note.md', '%2e%2e%2fnote.md', 'docs%5c..%5cnote.md',
+    '/note.md', '%2fnote.md', '//host/note.md', 'C:/note.md', 'scheme:note.md', '%20note.md',
+    '.looma/hidden.md', 'docs/%2ELOOMA/hidden.txt', 'note%00.md', 'note%QZ.md',
+    'https://example.com/note.md', 'file:///note.md', '#L12', '…', 'image.png',
+  ])('does not resolve %s as a workspace note', (href) => {
+    expect(parseWorkspaceNoteLinkHref(href)).toBeNull()
   })
 })
 

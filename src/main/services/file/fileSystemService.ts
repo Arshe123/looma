@@ -103,7 +103,7 @@ const assertNoLinksOrReparsePoints = async (root: string, parts: string[]) => {
     try {
       const stats = await fs.lstat(current)
       if (stats.isSymbolicLink() || (!stats.isFile() && !stats.isDirectory())) {
-        throw new Error('Agent 文件修改不允许经过链接或特殊文件')
+        throw new Error('Agent 文件操作不允许经过链接或特殊文件')
       }
     } catch (error: any) {
       if (error?.code === 'ENOENT') break
@@ -861,8 +861,14 @@ export const fileSystemService = {
     }
   },
 
-  async isFile(workspacePath: string, targetRelativePath: string): Promise<Result<boolean>> {
+  async isFile(workspacePath: string, targetRelativePath: string, strictWorkspace = false): Promise<Result<boolean>> {
     try {
+      if (strictWorkspace) {
+        const parts = validateAgentRelativePath(targetRelativePath)
+        const root = await fs.realpath(workspacePath)
+        await assertNoLinksOrReparsePoints(root, parts)
+        return { success: true, data: (await fs.lstat(path.join(root, ...parts))).isFile() }
+      }
       const stats = await fs.stat(path.join(workspacePath, targetRelativePath))
       return { success: true, data: stats.isFile() }
     } catch (error: any) {

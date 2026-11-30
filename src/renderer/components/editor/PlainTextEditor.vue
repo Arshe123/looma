@@ -115,6 +115,11 @@ defineExpose({
   saveSnapshot(skipSaveMeta = false) {
     saveSnapshot(skipSaveMeta)
   },
+  isNavigationReady: () => editorRef.value !== null,
+  scrollToLine(line: number) {
+    restoreGeneration += 1
+    editorRef.value?.scrollToLine(line)
+  },
 })
 </script>
 

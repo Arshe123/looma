@@ -12,14 +12,19 @@ window.files = {
  'source/start.md': 'a [引用](../targets/目标%20笔记.md#中文%20标题) z\n\n[行引用](../targets/目标%20笔记.md#L123-125)\n\n[未打开](../targets/未打开.md#%E4%B8%AD%E6%96%87%20%E6%A0%87%E9%A2%98)',
  'targets/未打开.md': targetContent,
  'targets/目标 笔记.md': targetContent,
+ 'targets/纯文本.txt': Array.from({length:160},(_,i)=>`纯文本第 ${i+1} 行`).join('\n'),
 }
 const ok = async () => ({success:true})
 window.electronAPI = { platform:'darwin',
+ agent:{runStream:{onEvent:()=>()=>{}},listApprovals:async()=>({success:true,data:[]})},
+ rag:{status:ok},
+ fs:{isFile:async(workspaceId,path,strict)=>{checks.push({workspaceId,path,strict});return {success:true,data:Object.hasOwn(files,path)}}},
  file:{
+  readMarkdown:async(path)=>({success:true,data:files[path.replace('/isolated/','')]}),
   writeMarkdown:async(path,content)=>{const relative=path.replace('/isolated/','');if(!(relative in files))return {success:false,error:'fixture ENOENT'};files[relative]=content;return {success:true}},
-  readTextChunk:async(path,offset,maxBytes)=>{reads.push({path,offset,maxBytes});const content=files[path.replace('/isolated/','')];return content === undefined ? {success:false,error:'fixture ENOENT'} : {success:true,data:{content,nextOffset:content.length,totalBytes:content.length,hasMore:false}}}
+  readTextChunk:async(path,offset,maxBytes)=>{reads.push({path,offset,maxBytes});const content=files[path.replace('/isolated/','')];if(content===undefined)return {success:false,error:'fixture ENOENT'};const size=new Blob([content]).size;return {success:true,data:{content,nextOffset:size,totalBytes:size,done:true}}}
  },
- workspace:{saveMeta:ok}, recovery:{read:async()=>({success:true,data:null}),write:ok,remove:ok},
+ workspace:{saveMeta:ok}, workspaceMeta:{set:ok}, workspaceAi:{set:ok}, recovery:{read:async()=>({success:true,data:null}),write:ok,remove:ok},
 }
 const pinia = createPinia()
 window.store = useWorkspaceStore(pinia)
@@ -28,7 +33,21 @@ store.activeWorkspaceId='isolated'
 for (const [relativePath,content] of Object.entries(files)) store.openedTextFileContents[relativePath]={content,loadedContent:content,isLoading:false,isPartial:false,isLoadingMore:false,loadRequestId:1,totalBytes:content.length,nextOffset:content.length}
 store.openFileTab('old/deep/prior.md')
 window.trace=[]
-const app = createApp({render:()=>h(MainContent)})
+const withChat = new URLSearchParams(location.search).has('chat')
+const AiAssistant = withChat ? (await import('/src/renderer/components/ai/AiAssistant.vue')).default : null
+window.checks=[]
+if (withChat) {
+ const text = '```mermaid\nflowchart LR\n  A --> B\n```\n\n[打开笔记](<targets/目标 笔记.md#中文 标题>) · [越界](../targets/目标%20笔记.md) · [占位](…) · [外链](https://example.invalid/wiki?id=1#target) · [纯文本](targets/纯文本.txt#L80-85)'
+ store.aiAssistant.conversations=[{id:'chat',title:'测试',draft:'',messages:[{id:1,role:'assistant',aiName:'测试',text,createdAt:Date.now()}]}]
+ store.aiAssistant.activeConversationId='chat'
+ store.aiAssistant.isTemporaryConversation=false
+ store.aiAssistantLoadStatus='ready'
+ delete store.openedTextFileContents['targets/目标 笔记.md']
+ delete store.openedTextFileContents['targets/纯文本.txt']
+}
+const app = createApp({render:()=>AiAssistant
+ ? h('div',{style:'display:grid;grid-template-columns:1fr 400px;height:100%'},[h(MainContent),h(AiAssistant)])
+ : h(MainContent)})
 app.mixin({mounted(){
  const instance=this.$
  if(this.$options.__name==='MarkdownEditor') {

@@ -278,7 +278,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.on('fs:event', handler);
       return () => ipcRenderer.removeListener('fs:event', handler);
     },
-    isFile: (workspaceId: string, targetRelativePath: string) => ipcRenderer.invoke('fs:isFile', workspaceId, targetRelativePath),
+    isFile: (workspaceId: string, targetRelativePath: string, strictWorkspace?: boolean) => ipcRenderer.invoke('fs:isFile', workspaceId, targetRelativePath, strictWorkspace),
   },
   window: {
     close: () => ipcRenderer.invoke('window:close'),

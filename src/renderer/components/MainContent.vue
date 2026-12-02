@@ -11,6 +11,8 @@ import SettingsPage from './SettingsPage.vue'
 import RagIndexPage from './rag/RagIndexPage.vue'
 import AiConversationHistoryPage from './ai/AiConversationHistoryPage.vue'
 import AgentDiffPage from './ai/AgentDiffPage.vue'
+import AgentReferencePreview from './ai/AgentReferencePreview.vue'
+import type { AgentReference } from '@/shared/utils/agent-references'
 import HelpPage from './help/HelpPage.vue'
 import { getMediaPreviewTabs, isMediaPath, resolveWorkspaceFilePath } from '@/shared/utils/main-content-routing'
 import type { MarkdownOutlineItem } from '@/shared/types/MarkdownOutlineItem'
@@ -21,6 +23,7 @@ import { createKeyedTemplateRefSetters } from '@/shared/utils/component-ref-util
 import { parseMarkdownOutline } from '@/shared/utils/markdown-outline'
 import {
   OPEN_NOTE_REF_EVENT,
+  dispatchOpenNoteRef,
   isHeadingAnchorMatch,
   type OpenNoteRefEventDetail,
 } from '@/shared/utils/note-link-ref'
@@ -75,6 +78,17 @@ const isActiveSettingsTab = computed(() => activeTab.value?.kind === 'system' &&
 const isActiveRagIndexTab = computed(() => activeTab.value?.kind === 'system' && activeTab.value.page === 'rag-index')
 const isActiveAiHistoryTab = computed(() => activeTab.value?.kind === 'system' && activeTab.value.page === 'ai-history')
 const isActiveAgentDiffTab = computed(() => activeTab.value?.kind === 'system' && activeTab.value.page === 'agent-diff')
+const isActiveAgentReferenceTab = computed(() => activeTab.value?.kind === 'system' && activeTab.value.page === 'agent-reference-preview')
+const agentReferencePreview = computed(() => {
+  const preview = workspaceStore.activeAgentReferencePreview
+  return preview && preview.workspaceId === workspaceStore.activeWorkspaceId ? preview : null
+})
+const openAgentReferenceSource = (reference: AgentReference) => {
+  const preview = agentReferencePreview.value
+  if (!preview || preview.reference !== reference || (reference.kind !== 'file' && reference.kind !== 'selection')) return
+  const line = reference.kind === 'selection' ? reference.startLine : undefined
+  dispatchOpenNoteRef({ workspaceId: preview.workspaceId, relativePath: reference.path, anchor: line ? { kind: 'line', line } : undefined })
+}
 const isActiveHelpTab = computed(() => activeTab.value?.kind === 'system' && activeTab.value.page === 'help')
 const isActiveFileTab = computed(() => activeTab.value?.kind === 'file')
 const activeExt = computed(() => getExt(activeTab.value?.kind === 'file' ? activeTab.value.relativePath : ''))
@@ -302,6 +316,14 @@ onUnmounted(() => {
       v-show="isActiveAgentDiffTab"
     />
 
+    <AgentReferencePreview
+      v-if="agentReferencePreview"
+      v-show="isActiveAgentReferenceTab"
+      :reference="agentReferencePreview.reference"
+      :sent="agentReferencePreview.sent"
+      @open-source="openAgentReferenceSource"
+    />
+
     <HelpPage
       ref="helpPageRef"
       v-if="hasHelpTab"
@@ -325,6 +347,7 @@ onUnmounted(() => {
             :ref="editorRefSetters.get(activeTextEditor.relativePath)"
             :filePath="activeTextEditor.filePath"
             :relativeFilePath="activeTextEditor.relativePath"
+            :workspace-id="workspaceStore.activeWorkspaceId"
             :content="activeTextEditor.content"
             :saveTrigger="saveTrigger"
             :isPartial="activeTextEditor.state?.isPartial || false"
@@ -347,7 +370,7 @@ onUnmounted(() => {
       </div>
     </main>
 
-    <div v-if="!hasOpenTabs || (!isActiveFileTab && !isActiveSettingsTab && !isActiveRagIndexTab && !isActiveAiHistoryTab && !isActiveAgentDiffTab && !isActiveHelpTab)" class="flex-1 flex flex-col items-center justify-center text-text-subtle p-12 text-center">
+    <div v-if="!hasOpenTabs || (!isActiveFileTab && !isActiveSettingsTab && !isActiveRagIndexTab && !isActiveAiHistoryTab && !isActiveAgentDiffTab && !isActiveAgentReferenceTab && !isActiveHelpTab)" class="flex-1 flex flex-col items-center justify-center text-text-subtle p-12 text-center">
       <FileText :size="64" class="mb-6 opacity-20" />
       <h3 class="text-xl font-medium mb-2">欢迎来到您的笔记中</h3>
       <p class="max-w-xs text-sm opacity-60">从列表中选择一个笔记或创建一个新的笔记以开始。</p>

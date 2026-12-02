@@ -242,6 +242,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
   fs: {
+    readAgentReference: (workspaceId: string, relativePath: string) =>
+      ipcRenderer.invoke('fs:readAgentReference', workspaceId, relativePath),
+    copyWorkspaceFileReferences: (workspaceId: string, paths: string[]) =>
+      ipcRenderer.invoke('fs:copyWorkspaceFileReferences', workspaceId, paths),
+    readAgentClipboardReferences: (workspaceId: string, limit: number) =>
+      ipcRenderer.invoke('fs:readAgentClipboardReferences', workspaceId, limit),
     listDir: (workspaceId: string, dirRelativePath: string) => ipcRenderer.invoke('fs:listDir', workspaceId, dirRelativePath),
     listNotes: (workspaceId: string, options?: { watchDirectories?: boolean; includeCreatedAt?: boolean }) => ipcRenderer.invoke('fs:listNotes', workspaceId, options),
     createFolder: (workspaceId: string, parentDirRelativePath: string, name: string) =>

@@ -14,6 +14,8 @@ import { continuousTableSelection, getContinuousTableSelection, continuousTableS
 import { continuousMarkdownMenus, refreshContinuousMarkdownMenus } from './continuousMarkdownMenus'
 import { createContinuousMarkdownClipboard } from './continuousMarkdownClipboard'
 import EditorDropAlert from './EditorDropAlert.vue'
+import SourceSelectionQuoteMenu from './SourceSelectionQuoteMenu.vue'
+import { readSourceQuote, useAgentSelectionQuote } from './agentSelectionQuote'
 import ContinuousNoteRefPicker from './ContinuousNoteRefPicker.vue'
 import ContinuousMediaControls from './ContinuousMediaControls.vue'
 import { createContinuousMarkdownReferences, getContinuousReferenceAtPosition, type ContinuousReferenceRequest } from './continuousMarkdownReferences'
@@ -45,6 +47,7 @@ const props = withDefaults(defineProps<{
   documentRevision: number
   filePath: string
   relativeFilePath: string
+  workspaceId?: string | null
   isPartial: boolean
   isLoadingMore: boolean
   isLoadingFullContent?: boolean
@@ -71,6 +74,9 @@ const presentation = new Compartment()
 const editability = new Compartment()
 const imageCache = new Map<string, Promise<string | null>>()
 let view: EditorView | null = null
+const quoteMenu = ref<InstanceType<typeof SourceSelectionQuoteMenu> | null>(null)
+const getEditorView = () => view
+const selectionQuote = useAgentSelectionQuote(props)
 let localRevision = -1
 let enabled = true
 let pendingContent = false
@@ -89,18 +95,18 @@ let navigationGeneration = 0
 let deferredSync = false
 const doc = () => props.documentModel
 const clipboardError = ref({ message: '', detail: '' })
-const workspaceId = () => external ? null : workspace.activeWorkspaceId
+const getWorkspaceId = () => external ? null : workspace.activeWorkspaceId
 const referenceRequest = shallowRef<ContinuousReferenceRequest | null>(null)
 const noteReferences = createContinuousMarkdownReferences({
   enabled: () => enabled && !props.sourceOnly && !props.isPartial,
-  identity: () => ({ workspaceId: workspaceId(), fromRelativePath: props.relativeFilePath, revision: doc().revision }),
+  identity: () => ({ workspaceId: getWorkspaceId(), fromRelativePath: props.relativeFilePath, revision: doc().revision }),
   onPickerChange: request => { referenceRequest.value = request },
 })
 const mediaControls = ref<InstanceType<typeof ContinuousMediaControls> | null>(null)
 const media = createContinuousMediaController({
   view: () => view,
   session: () => ({ identity: doc(), revision: doc().revision, filePath: props.filePath, relativeFilePath: props.relativeFilePath,
-    workspaceId: workspaceId(), editable: enabled && !props.isPartial && !view?.state.readOnly && !view?.composing, sourceOnly: props.sourceOnly }),
+    workspaceId: getWorkspaceId(), editable: enabled && !props.isPartial && !view?.state.readOnly && !view?.composing, sourceOnly: props.sourceOnly }),
   api: window.electronAPI,
   setBusy: (busy, message) => workspace.setBusy(busy, message),
   reportError: (message, detail = '') => { if (enabled) clipboardError.value = { message, detail } },
@@ -256,9 +262,11 @@ function presentationExtension() {
     inlineItems: () => settings.inlineMenuItems, shortcuts: () => settings.editorShortcuts,
     appShortcuts: () => settings.appShortcuts, platform: window.electronAPI.platform,
     hasTableSelection: state => !!getContinuousTableSelection(state),
+    canQuote: state => selectionQuote.available() && !state.selection.main.empty && !getContinuousTableSelection(state),
+    quote: current => { void selectionQuote.quote(() => readSourceQuote(current.state)) },
     clipboard: async (action, range) => {
       if (action === 'paste') return clipboard.paste(async () => {
-        if (workspaceId() && await media.pasteFromMenu()) return { files: true }
+        if (getWorkspaceId() && await media.pasteFromMenu()) return { files: true }
         return readClipboardPayload()
       }, payload => view && getContinuousTableSelection(view.state)
         ? pasteContinuousTableClipboard(view, payload, view.dom.ownerDocument) : clipboard.pastePayload(payload))
@@ -434,7 +442,7 @@ watch(() => props.sourceOnly, () => {
   noteReferences.cancel(); media.clearSelection(); mediaControls.value?.closeDialog()
   view?.dispatch({ effects: presentation.reconfigure(presentationExtension()) })
 })
-watch([() => props.documentModel, () => props.filePath, () => props.relativeFilePath, () => props.isPartial, workspaceId], () => {
+watch([() => props.documentModel, () => props.filePath, () => props.relativeFilePath, () => props.isPartial, getWorkspaceId], () => {
   clipboard.invalidate()
   noteReferences.cancel(); media.clearSelection(); mediaControls.value?.closeDialog()
   clipboardError.value = { message: '', detail: '' }
@@ -534,7 +542,8 @@ defineExpose({
 
 <template>
   <div class="chunked-markdown-editor relative h-full w-full min-w-0 overflow-hidden bg-surface" :class="{ 'chunked-source-only': sourceOnly, 'chunked-hide-line-numbers': !showLineNumbers }">
-    <div ref="container" class="continuous-editor-host h-full w-full" />
+    <div ref="container" class="continuous-editor-host h-full w-full" @contextmenu="quoteMenu?.open($event)" />
+    <SourceSelectionQuoteMenu v-if="sourceOnly && props.workspaceId" ref="quoteMenu" :workspace-id="props.workspaceId" :relative-file-path="relativeFilePath" :get-view="getEditorView" />
     <ContinuousNoteRefPicker :request="referenceRequest" :controller="noteReferences" />
     <ContinuousMediaControls ref="mediaControls" :controller="media" :file-path="filePath" />
     <EditorDropAlert :open="Boolean(clipboardError.message)" :message="clipboardError.message" :detail="clipboardError.detail" @close="clipboardError = { message: '', detail: '' }" />

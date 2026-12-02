@@ -147,6 +147,27 @@ describe('workspace ai assistant temporary conversation state', () => {
     expect(store.aiAssistant.conversations[0].messages[0]).toMatchObject({ role: 'user', text: '第一条问题' })
   })
 
+  it('restores bounded snapshots and replays legacy plain turns', async () => {
+    const store = useWorkspaceStore()
+    const snapshot = { kind: 'text', text: ' 原文\n' }
+    const messages = [
+      { id: 2, role: 'user', text: '原问题', createdAt: 2, references: [null, ...Array(6).fill(snapshot)] },
+      { id: 3, role: 'assistant', text: '原回答', createdAt: 3, references: [snapshot] },
+      { id: 4, role: 'user', text: '以前的问题', createdAt: 4 },
+    ]
+    store.activeWorkspaceId = 'workspace-1'
+    vi.mocked(window.electronAPI.workspaceAi.get).mockResolvedValue({ success: true, data: {
+      activeConversationId: 'restored', conversations: [{ id: 'restored', title: '原问题', createdAt: 2, updatedAt: 4, draft: '', messages }],
+    } } as any)
+    await store.loadAiAssistantState('workspace-1')
+    const restored = store.getAiAssistantConversationById('restored')!.messages
+    expect(restored[0].references).toEqual(Array(5).fill(snapshot))
+    expect(restored[1].references).toBeUndefined()
+    const history = await useAiAssistantStore().buildConversationHistoryForRequest('restored', '继续')
+    expect(history[0].content).toContain(JSON.stringify(snapshot))
+    expect(history[2]).toEqual({ role: 'user', content: '以前的问题' })
+  })
+
   it('updates the original Agent conversation when an event arrives after switching conversations', () => {
     const workspaceStore = useWorkspaceStore()
     const aiAssistStore = useAiAssistantStore()

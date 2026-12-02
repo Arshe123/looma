@@ -70,6 +70,22 @@ describe('workspace AI persistence transactions', () => {
     expect(JSON.parse(await fs.readFile(file, 'utf8')).conversations[0]).toMatchObject({ title: '项目文档整理', titleGenerated: true })
     expect((await workspaceAiService.getState('ws')).data?.conversations[0]).toMatchObject({ title: '项目文档整理', titleGenerated: true })
   })
+  it('round trips only valid user reference snapshots through the disk checkpoint', async () => {
+    const { file } = await fixture()
+    const snapshot = { kind: 'file', path: 'a.md', text: ' 原文\n', preview: true }
+    const saved = state()
+    const expected = { id: 2, role: 'user', createdAt: 2, text: '读一下', references: [snapshot] }
+    Object.assign(saved.conversations[0], { messages: [
+      { ...expected, references: [{ ...snapshot, ignored: true }, { kind: 'text', text: '汉'.repeat(2731) }, { kind: 'selection', path: 'a.md', text: 'invalid', startLine: 4, endLine: 2 }] },
+      { ...expected, id: 3, role: 'assistant' },
+    ] })
+    expect((await workspaceAiService.setState('ws', saved)).success).toBe(true)
+    const messages = JSON.parse(await fs.readFile(file, 'utf8')).conversations[0].messages
+    expect(messages[0]).toMatchObject(expected)
+    expect(messages[0].references).toEqual([snapshot])
+    expect(messages[1]).not.toHaveProperty('references')
+    expect((await workspaceAiService.getState('ws')).data?.conversations[0].messages[0]).toMatchObject(expected)
+  })
   it('returns the healthy checkpoint without overwriting a damaged sidecar', async () => {
     const { file } = await fixture()
     await workspaceAiService.setState('ws', state('healthy'))

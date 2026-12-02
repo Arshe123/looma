@@ -10,6 +10,7 @@ import type { MarkdownReference } from './markdown-reference-index'
 export type MarkdownRenderOptions = {
   references?: Readonly<Record<string, MarkdownReference>>
   codeBlockCopy?: boolean
+  passive?: boolean
   highlightCode?: (source: string, language: string) => CodeHighlightSegment[]
 }
 
@@ -73,6 +74,8 @@ markdown.core.ruler.after('inline', 'image_width', (state) => {
 })
 
 const openExternalLinkRule = markdown.renderer.rules.link_open
+const closeLinkRule = markdown.renderer.rules.link_close
+const imageRule = markdown.renderer.rules.image
 const FILE_SYMLINK_ICON = '<span class="looma-link-icon looma-note-ref-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m10 18 3-3-3-3"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M4 11V4a2 2 0 0 1 2-2h9l5 5v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h7"/></svg></span>'
 const LINK_ICON = '<span class="looma-link-icon looma-external-link-icon" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></span>'
 
@@ -165,6 +168,7 @@ markdown.renderer.rules.code_block = (tokens, idx, options, env, self) => {
 }
 
 markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
+  if (env?.passive) return '<span class="looma-passive-link">'
   const token = tokens[idx]
   const href = token.attrGet('href') || ''
 
@@ -199,6 +203,15 @@ markdown.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     ? openExternalLinkRule(tokens, idx, options, env, self)
     : self.renderToken(tokens, idx, options)
   return /^https?:/i.test(href) ? `${openTag}${LINK_ICON}` : openTag
+}
+
+markdown.renderer.rules.link_close = (tokens, idx, options, env, self) => env?.passive ? '</span>'
+  : closeLinkRule ? closeLinkRule(tokens, idx, options, env, self) : self.renderToken(tokens, idx, options)
+
+markdown.renderer.rules.image = (tokens, idx, options, env, self) => {
+  if (!env?.passive) return imageRule(tokens, idx, options, env, self)
+  const alt = self.renderInlineAsText(tokens[idx].children || [], options, env)
+  return `<span class="looma-passive-image">${alt ? `图片：${markdown.utils.escapeHtml(alt)}` : '［图片］'}</span>`
 }
 
 export const renderMarkdown = (content: string, options: MarkdownRenderOptions = {}) =>

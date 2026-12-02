@@ -1,7 +1,8 @@
 import { defineStore } from 'pinia'
 import type { AgentEvent, AgentPendingFileReview, AgentSource } from '../../shared/types/agent-events'
 import type { AgentContextUsage } from '../../shared/types/agent-context'
-import { getChatContextWindowTokens } from '../../shared/utils/app-settings'
+import { getChatContextLimits } from '../../shared/utils/app-settings'
+import { serializeAgentUserInput, snapshotAgentReferences, type AgentReference } from '../../shared/utils/agent-references'
 import { useSettingsStore } from './settings'
 import { useWorkspaceStore } from './workspace'
 import type { AiAssistantMessage, AiAssistantTimelineStep } from './workspace'
@@ -136,6 +137,14 @@ const estimateMessageTokens = (message: AgentHistoryMessage) => {
     ? JSON.stringify(message.tool_calls)
     : `${message.name || ''}${message.tool_call_id || ''}`
   return estimateTokenCount(`${message.content}${toolMetadata}`) + 4
+}
+
+// Matches normalizeAgentRunOptions in main, including JSON escaping and metadata.
+const MAX_AGENT_INPUT_CHARS = 32_000
+
+const getEstimatedAgentInputLimit = ({ contextWindowTokens, maxInputTokens, maxOutputTokens }: ReturnType<typeof getChatContextLimits>) => {
+  const reserve = maxOutputTokens ?? Math.min(4096, Math.max(1, Math.floor(contextWindowTokens / 4)))
+  return Math.min(contextWindowTokens - Math.min(reserve, Math.max(1, contextWindowTokens - 1)), maxInputTokens ?? Infinity)
 }
 
 const CONVERSATION_SUMMARY_PREFIX = '系统：已压缩早期对话'
@@ -561,33 +570,63 @@ export const useAiAssistantStore = defineStore('aiAssistant', {
       delete this.indexStreamsByWorkspaceId[workspaceId]
     },
 
-    async startAgentInConversation(options: { workspaceId: string; conversationId?: string; text: string; aiName: string }) {
+    async startAgentInConversation(options: { workspaceId: string; conversationId?: string; text: string; aiName: string; references?: AgentReference[] }) {
       const text = options.text.trim()
-      if (!options.workspaceId || !text) return { success: false, error: 'Question is required' }
+      if (!options.workspaceId || !text) return { success: false, error: '请打开工作空间并输入问题。' }
+
+      let references: AgentReference[] | undefined
+      try {
+        references = snapshotAgentReferences(options.references)
+      } catch (error) {
+        return { success: false, error: error instanceof Error ? error.message : '引用格式无效。' }
+      }
+      const input = serializeAgentUserInput(text, references)
+      if (input.length > MAX_AGENT_INPUT_CHARS) {
+        return { success: false, error: '问题和引用合计过长，请缩短后重试。' }
+      }
+      const settingsStore = useSettingsStore()
+      const currentInputTokens = estimateMessageTokens({ role: 'user', content: input })
+      if (currentInputTokens > getEstimatedAgentInputLimit(getChatContextLimits(settingsStore.aiSettings.chat))) {
+        return { success: false, error: '问题和引用预计超出当前模型的上下文预算，请缩短后重试。' }
+      }
+
+      const workspaceStore = useWorkspaceStore()
+      const activeWorkspaceId = workspaceStore.activeWorkspaceId
+      if (workspaceStore.isAiAssistantStateBlocked || (activeWorkspaceId && activeWorkspaceId !== options.workspaceId)) {
+        return { success: false, error: '当前工作空间的会话不可用，请重新打开后重试。' }
+      }
 
       this.ensureAgentStreamEventSubscription()
-      const conversationId = options.conversationId || useWorkspaceStore().ensureAiAssistantConversationForRequest()
+      const conversationId = options.conversationId || workspaceStore.ensureAiAssistantConversationForRequest()
       if (this.agentRunsByConversationId[conversationId] || this.agentStartingConversationIds[conversationId]) return { success: false, error: '当前会话已有 Agent 正在运行。' }
 
-      if (!useWorkspaceStore().getAiAssistantConversationById(conversationId)) return { success: false, error: 'Conversation not found' }
+      const conversation = workspaceStore.getAiAssistantConversationById(conversationId)
+      if (!conversation) return { success: false, error: '找不到该会话。' }
+      const draftAtStart = conversation.draft
+      const loadRequestId = workspaceStore.aiAssistantLoadRequestId
       this.agentStartingConversationIds[conversationId] = { workspaceId: options.workspaceId, cancelled: false }
+      const preparing = this.agentStartingConversationIds[conversationId]
+      const isPreparing = () => this.agentStartingConversationIds[conversationId] === preparing
+      const isCancelled = () => !isPreparing() || preparing.cancelled
+        || workspaceStore.activeWorkspaceId !== activeWorkspaceId
+        || workspaceStore.aiAssistantLoadRequestId !== loadRequestId
+        || workspaceStore.isAiAssistantStateBlocked
+        || workspaceStore.getAiAssistantConversationById(conversationId) !== conversation
 
-      const settingsStore = useSettingsStore()
       let history: AgentHistoryMessage[]
       try {
-        history = await this.buildConversationHistoryForRequest(conversationId, text)
+        history = await this.buildConversationHistoryForRequest(conversationId, input)
       } catch (error: any) {
-        if (this.agentStartingConversationIds[conversationId]?.cancelled) {
-          delete this.agentStartingConversationIds[conversationId]
+        const cancelled = isCancelled()
+        if (isPreparing()) delete this.agentStartingConversationIds[conversationId]
+        if (cancelled) {
           return { success: true, cancelled: true }
         }
-        delete this.agentStartingConversationIds[conversationId]
         const runtimeError = formatAiRuntimeError(error?.message ?? String(error), '整理对话上下文失败。')
         return { success: false, error: runtimeError.message }
       }
-      if (!this.agentStartingConversationIds[conversationId] || this.agentStartingConversationIds[conversationId].cancelled) {
-
-        delete this.agentStartingConversationIds[conversationId]
+      if (isCancelled()) {
+        if (isPreparing()) delete this.agentStartingConversationIds[conversationId]
         return { success: true, cancelled: true }
       }
       const modelIdentity = {
@@ -595,9 +634,10 @@ export const useAiAssistantStore = defineStore('aiAssistant', {
         model: settingsStore.aiSettings.chat.model,
         displayName: options.aiName,
       }
-      useWorkspaceStore().setAiAssistantDraft('')
-      useWorkspaceStore().appendAiAssistantMessageToConversation(conversationId, 'user', text)
-      const assistantMessageId = useWorkspaceStore().appendAiAssistantMessageToConversation(
+      // The sent message's checkpoint clears only the unchanged draft it consumed.
+      if (draftAtStart.trim() === text && conversation.draft === draftAtStart) conversation.draft = ''
+      workspaceStore.appendAiAssistantMessageToConversation(conversationId, 'user', text, undefined, { references })
+      const assistantMessageId = workspaceStore.appendAiAssistantMessageToConversation(
         conversationId,
         'assistant',
         '',
@@ -611,7 +651,7 @@ export const useAiAssistantStore = defineStore('aiAssistant', {
       )
       if (!assistantMessageId) {
         delete this.agentStartingConversationIds[conversationId]
-        return { success: false, error: 'Assistant message could not be created' }
+        return { success: false, error: '无法创建助手消息。' }
       }
 
       const requestId = this.createStreamRequestId()
@@ -636,7 +676,7 @@ export const useAiAssistantStore = defineStore('aiAssistant', {
       try {
         const result = await (window as any).electronAPI.agent.runStream.start(requestId, options.workspaceId, {
           conversationId,
-          input: text,
+          input,
           history,
         })
         if (!result.success) {
@@ -1031,7 +1071,8 @@ export const useAiAssistantStore = defineStore('aiAssistant', {
         ? normalizedAllMessages.findIndex(message => message.role === 'user' && ++turnIndex > summarizedTurnIndex)
         : 0
       const normalizedMessagesAfterSummary = tailStart >= 0 ? normalizedAllMessages.slice(tailStart) : []
-      const availableTokens = Math.max(0, getChatContextWindowTokens(settingsStore.aiSettings.chat) - estimateTokenCount(currentQuestion))
+      const inputLimit = getEstimatedAgentInputLimit(getChatContextLimits(settingsStore.aiSettings.chat))
+      const availableTokens = Math.max(0, inputLimit - estimateMessageTokens({ role: 'user', content: currentQuestion }))
       const candidate = selectBudgetedHistory(normalizedMessagesAfterSummary, Math.floor(availableTokens * 0.8))
       // Summarize on budget pressure; leave headroom for system instructions, memory and output.
       const retainedMessages = selectBudgetedHistory(normalizedMessagesAfterSummary, Math.floor(availableTokens * 0.5))

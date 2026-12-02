@@ -107,6 +107,7 @@ export interface AiAssistantAgentSummary {
 }
 
 export interface AiAssistantMessage {
+  references?: import('../../shared/utils/agent-references').AgentReference[]
   id: number
   role: AiAssistantMessageRole
   text: string
@@ -147,7 +148,7 @@ export interface AiAssistantState {
 }
 
 export type { SidebarPanelId } from '@/shared/types/sidebar-layout'
-export type SystemPageId = 'settings' | 'rag-index' | 'ai-history' | 'agent-diff' | 'help'
+export type SystemPageId = 'settings' | 'rag-index' | 'ai-history' | 'agent-diff' | 'agent-reference-preview' | 'help'
 export type SettingsSectionId = 'appearance' | 'editor' | 'ai' | 'memory'
 
 export interface AgentDiffViewState {

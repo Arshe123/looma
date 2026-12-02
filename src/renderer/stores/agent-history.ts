@@ -1,4 +1,5 @@
 import type { AiAssistantMessage } from './workspace-types'
+import { serializeAgentUserInput } from '../../shared/utils/agent-references'
 
 export type AgentHistoryToolCall = {
   id: string
@@ -64,7 +65,9 @@ export const normalizeAgentConversationHistory = (
   if (message.role === 'assistant') history.push(...historyToolMessages(canonicalHistory.get(message.id) || []))
   history.push({
     role: message.role === 'assistant' ? 'assistant' : 'user',
-    content: message.text.trim(),
+    content: message.role === 'user'
+      ? serializeAgentUserInput(message.text, message.references)
+      : message.text.trim(),
   })
   return history
 })

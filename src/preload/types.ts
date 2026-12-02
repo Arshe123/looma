@@ -37,6 +37,7 @@ interface SidebarPanelState {
 type AiAssistantMessageRole = 'assistant' | 'user' | 'system';
 
 interface AiAssistantMessagePayload {
+  references?: import('../shared/utils/agent-references').AgentReference[];
   id: number;
   role: AiAssistantMessageRole;
   text: string;
@@ -125,7 +126,7 @@ interface FileWorkspaceTabPayload extends WorkspaceTabPayloadBase {
 
 interface SystemWorkspaceTabPayload extends WorkspaceTabPayloadBase {
   kind: 'system';
-  page: 'settings' | 'rag-index' | 'ai-history' | 'agent-diff' | 'help';
+  page: 'settings' | 'rag-index' | 'ai-history' | 'agent-diff' | 'agent-reference-preview' | 'help';
 }
 
 type WorkspaceTabPayload = FileWorkspaceTabPayload | SystemWorkspaceTabPayload;
@@ -436,6 +437,12 @@ interface ElectronAPI {
     };
   };
   fs: {
+    readAgentReference: (workspaceId: string, relativePath: string) => Promise<Result<{ text: string; preview: boolean }>>;
+    copyWorkspaceFileReferences: (workspaceId: string, paths: string[]) => Promise<Result<void>>;
+    readAgentClipboardReferences: (workspaceId: string, limit: number) => Promise<Result<{
+      references: Extract<import('../shared/utils/agent-references').AgentReference, { kind: 'attachment' | 'file' }>[];
+      rejected: boolean;
+    }>>;
     listDir: (workspaceId: string, dirRelativePath: string) => Promise<Result<Array<{ name: string; relativePath: string; isDirectory: boolean; size: number; mtimeMs: number; birthtimeMs: number }>>>;
     listNotes: <T extends boolean = false>(workspaceId: string, options?: { watchDirectories?: boolean; includeCreatedAt?: T }) => Promise<Result<T extends true ? Array<{ path: string; createdAt: number }> : string[]>>;
     rename: (workspaceId: string, targetRelativePath: string, newName: string) => Promise<Result<string>>;

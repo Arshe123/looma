@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Bot, Clipboard, Copy, Database, History, Loader2, MessageSquare, Plus, Send, Settings, Sparkles, Square } from 'lucide-vue-next'
+import { Bot, Clipboard, Copy, Database, History, Loader2, MessageSquare, Paperclip, Plus, Send, Settings, Sparkles, Square, X } from 'lucide-vue-next'
 import { useWorkspaceStore } from '@/renderer/stores/workspace'
 import { useSettingsStore } from '@/renderer/stores/settings'
 import { useAiAssistantStore } from '@/renderer/stores/ai-assistant'
@@ -8,8 +8,13 @@ import { normalizeAiAssistantSourcePath } from '@/renderer/stores/workspace-ai-u
 import type { AiAssistantMessage, AiAssistantMessageAction } from '@/renderer/stores/workspace'
 import { getChatContextWindowTokens } from '@/shared/utils/app-settings'
 import { dispatchOpenNoteRef, parseWorkspaceNoteLinkHref } from '@/shared/utils/note-link-ref'
+import { AGENT_REFERENCE_MAX_COUNT, type AgentReference } from '@/shared/utils/agent-references'
+import { WORKSPACE_FILE_DRAG_TYPE, parseWorkspaceFileTransfer, readWorkspaceFileClipboardHtml, type WorkspaceFileTransfer } from '@/shared/utils/workspace-file-transfer'
+import { isAgentFileTransfer, readAgentFileReference } from './agentFileTransfer'
+import { useAgentReferenceDrafts } from './useAgentReferenceDrafts'
 import AgentMemoryUpdateNotice from './AgentMemoryUpdateNotice.vue'
 import AgentContextUsageRing from './AgentContextUsageRing.vue'
+import AgentReferenceRow from './AgentReferenceRow.vue'
 import AiMarkdown from './AiMarkdown.vue'
 import AiQuestionNav from './AiQuestionNav.vue'
 import { useAiChatHistory } from './useAiChatHistory'
@@ -41,6 +46,23 @@ const aiContextMenu = ref({
 const hasWorkspace = computed(() => Boolean(workspaceStore.activeWorkspaceId))
 const activeConversation = computed(() => workspaceStore.activeAiAssistantConversation)
 const activeConversationId = computed(() => workspaceStore.aiAssistant.activeConversationId)
+const referenceDrafts = useAgentReferenceDrafts(computed(() => workspaceStore.activeWorkspaceId), activeConversationId, workspaceStore)
+const draftReferences = referenceDrafts.entries
+const referenceMode = ref(false)
+const referenceInput = ref<HTMLInputElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const referencePopup = ref<HTMLElement | null>(null)
+const referenceSearch = ref('')
+const referencePaths = ref<string[]>([])
+const referenceBusy = ref(false)
+const referenceError = ref('')
+const fileDragDepth = ref(0)
+let referenceRequest = 0
+let chooserRequest: number | undefined
+const matchingReferencePaths = computed(() => {
+  const query = referenceSearch.value.trim().toLocaleLowerCase()
+  return referencePaths.value.filter(path => !query || path.toLocaleLowerCase().includes(query)).slice(0, 50)
+})
 const contextUsage = computed(() => {
   const id = activeConversationId.value
   if (!hasWorkspace.value || workspaceStore.isAiAssistantStateBlocked || workspaceStore.aiAssistant.isTemporaryConversation || !id) return undefined
@@ -65,6 +87,8 @@ const canAsk = computed(() => (
   hasWorkspace.value
   && !workspaceStore.isAiAssistantStateBlocked
   && !isGenerating.value
+  && !referenceMode.value
+  && !referenceBusy.value
   && question.value.trim().length > 0
 ))
 const canAskWithText = computed(() => (
@@ -144,6 +168,229 @@ const handleChatMarkdownLink = (event: MouseEvent) => {
   if (!workspaceId || workspaceId !== workspaceStore.activeWorkspaceId) return
   const link = parseWorkspaceNoteLinkHref(href)
   if (link) dispatchOpenNoteRef({ ...link, workspaceId })
+}
+
+const referenceLabel = (reference: AgentReference) => {
+  if (reference.kind === 'text') return '文本片段'
+  if (reference.kind === 'attachment') return reference.preview ? `${reference.name} · 仅预览` : reference.name
+  if (reference.kind === 'file') return reference.preview ? `${reference.path} · 仅预览` : reference.path
+  if (!reference.startLine) return `${reference.path} · 选区`
+  const range = reference.endLine && reference.endLine > reference.startLine ? `–${reference.endLine}` : ''
+  return `${reference.path} · 第 ${reference.startLine}${range} 行`
+}
+
+const closeReferencePicker = (restoreFocus = false) => {
+  referenceRequest++
+  chooserRequest = undefined
+  referenceMode.value = false
+  referenceBusy.value = false
+  referenceSearch.value = ''
+  referencePaths.value = []
+  referenceError.value = ''
+  if (restoreFocus) void nextTick(() => composerRef.value?.focus())
+}
+
+const openReferencePicker = async () => {
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (!workspaceId || !canAskWithText.value || referenceBusy.value) return
+  closeReferencePicker()
+  const request = referenceRequest
+  referenceMode.value = true
+  void nextTick(() => referenceInput.value?.focus())
+  referenceBusy.value = true
+  try {
+    const result = await window.electronAPI.fs.listNotes(workspaceId, { watchDirectories: false })
+    if (request !== referenceRequest) return
+    if (!result.success || !result.data) throw new Error()
+    referencePaths.value = result.data.filter(path => /\.(md|txt)$/i.test(path) && !path.split('/').some(part => part.startsWith('.')))
+  } catch {
+    if (request === referenceRequest) referenceError.value = '无法加载工作空间笔记，请重试。'
+  } finally {
+    if (request === referenceRequest) referenceBusy.value = false
+  }
+}
+
+const addFileReference = async (path: string) => {
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (!workspaceId || !canAskWithText.value || !referenceMode.value || referenceBusy.value) return
+  const request = ++referenceRequest
+  referenceBusy.value = true
+  referenceError.value = ''
+  try {
+    const result = await window.electronAPI.fs.readAgentReference(workspaceId, path)
+    if (request !== referenceRequest) return
+    if (!result.success || !result.data) throw new Error()
+    const error = referenceDrafts.add({ ...result.data, kind: 'file', path })
+    if (error) referenceError.value = error
+    else closeReferencePicker(true)
+  } catch {
+    if (request === referenceRequest) referenceError.value = '无法读取这份笔记，请确认它仍在当前工作空间中。'
+  } finally {
+    if (request === referenceRequest) referenceBusy.value = false
+  }
+}
+
+const importReferences = async <T,>(files: ArrayLike<T>, read: (file: T) => Promise<AgentReference>) => {
+  if (!canAskWithText.value || referenceBusy.value) return
+  closeReferencePicker()
+  const remaining = AGENT_REFERENCE_MAX_COUNT - draftReferences.value.length
+  if (!files.length || !remaining) {
+    referenceError.value = !files.length ? '未能读取文件，请通过文件选择器添加。' : `一条消息最多添加 ${AGENT_REFERENCE_MAX_COUNT} 个引用。`
+    return
+  }
+  const request = referenceRequest
+  referenceBusy.value = true
+  const errors = new Set<string>()
+  if (files.length > remaining) errors.add(`一条消息最多添加 ${AGENT_REFERENCE_MAX_COUNT} 个引用。`)
+  try {
+    const selected = Array.from({ length: Math.min(remaining, files.length) }, (_, index) => files[index])
+    for (const file of selected) {
+      try {
+        const reference = await read(file)
+        if (request !== referenceRequest || !canAskWithText.value) return
+        const error = referenceDrafts.add(reference)
+        if (error) errors.add(error)
+      } catch (error) {
+        errors.add(error instanceof Error && !(error instanceof DOMException) ? error.message : '无法读取选中的文件。')
+      }
+      if (request !== referenceRequest) return
+    }
+  } finally {
+    if (request === referenceRequest) {
+      referenceBusy.value = false
+      referenceError.value = [...errors].join(' ')
+    }
+  }
+}
+
+const importReferenceFiles = (files: ArrayLike<File>) => importReferences(files, readAgentFileReference)
+
+const importWorkspaceReferences = (transfer?: WorkspaceFileTransfer) => {
+  if (!canAskWithText.value || referenceBusy.value) return
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (!transfer || !workspaceId || transfer.workspaceId !== workspaceId) {
+    referenceError.value = '只能引用当前工作空间文件树中的笔记。'
+    return
+  }
+  return importReferences(transfer.paths, async path => {
+    if (!/\.(md|txt)$/i.test(path)) throw new Error('仅支持 Markdown 和纯文本文件。')
+    const result = await window.electronAPI.fs.readAgentReference(workspaceId, path)
+    if (!result.success || !result.data) throw new Error('无法读取选中的工作空间笔记。')
+    return { kind: 'file', path, ...result.data }
+  })
+}
+
+const chooseReferenceFiles = () => {
+  if (!fileInput.value || !canAskWithText.value || referenceBusy.value) return
+  closeReferencePicker()
+  chooserRequest = referenceRequest
+  fileInput.value.click()
+}
+
+const handleChosenFiles = (event: Event) => {
+  const input = event.currentTarget as HTMLInputElement
+  const files = input.files
+  if (chooserRequest === referenceRequest && files?.length) void importReferenceFiles(files)
+  chooserRequest = undefined
+  input.value = ''
+}
+
+const importSystemClipboard = async (expectsFiles: boolean) => {
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (!workspaceId || !canAskWithText.value || referenceBusy.value) return true
+  const remaining = AGENT_REFERENCE_MAX_COUNT - draftReferences.value.length
+  // A text-only context-menu paste must still work even when the card row is full.
+  closeReferencePicker()
+  const request = referenceRequest
+  referenceBusy.value = true
+  try {
+    const result = await window.electronAPI.fs.readAgentClipboardReferences(workspaceId, Math.max(1, remaining))
+    if (request !== referenceRequest || !canAskWithText.value) return true
+    if (!result.success || !result.data) throw new Error()
+    const { references, rejected } = result.data
+    if (!references.length && !rejected && !expectsFiles) return false
+    for (const reference of references.slice(0, remaining)) referenceDrafts.add(reference)
+    if (!remaining && (references.length || rejected)) referenceError.value = `一条消息最多添加 ${AGENT_REFERENCE_MAX_COUNT} 个引用。`
+    else if (rejected || !references.length) referenceError.value = '部分文件无法引入。仅支持 UTF-8 的 Markdown 和纯文本文件，并受引用数量限制。'
+    return true
+  } catch {
+    if (request !== referenceRequest) return true
+    if (expectsFiles) referenceError.value = '未能读取剪贴板文件，请通过文件选择器添加。'
+    return expectsFiles
+  } finally {
+    if (request === referenceRequest) referenceBusy.value = false
+  }
+}
+
+const handleComposerPaste = (event: ClipboardEvent) => {
+  const transfer = event.clipboardData
+  if (!transfer) return
+  const workspaceFiles = readWorkspaceFileClipboardHtml(transfer.getData('text/html'))
+  if (workspaceFiles) {
+    event.preventDefault()
+    void importWorkspaceReferences(workspaceFiles)
+    return
+  }
+  const types = Array.from(transfer.types)
+  if (isAgentFileTransfer(transfer)) {
+    event.preventDefault()
+    if (transfer.files.length) void importReferenceFiles(transfer.files)
+    else void importSystemClipboard(true)
+  } else if (event.isTrusted && !types.some(type => type === 'text/plain' || type === 'text/html')) {
+    // Finder/Explorer can expose the file list only to the native clipboard.
+    if (types.includes('text/uri-list')) event.preventDefault()
+    void importSystemClipboard(types.includes('text/uri-list'))
+  }
+}
+
+const isWorkspaceDrag = (transfer?: DataTransfer | null) => Boolean(transfer?.types.includes(WORKSPACE_FILE_DRAG_TYPE))
+const isReferenceDrag = (transfer?: DataTransfer | null) => isWorkspaceDrag(transfer) || isAgentFileTransfer(transfer)
+const resetFileDrag = () => { fileDragDepth.value = 0 }
+const handleFileDragEnter = (event: DragEvent) => {
+  if (!isReferenceDrag(event.dataTransfer)) return
+  event.preventDefault()
+  if (canAskWithText.value && !referenceBusy.value) fileDragDepth.value++
+}
+const handleFileDragOver = (event: DragEvent) => {
+  if (!event.dataTransfer || !isReferenceDrag(event.dataTransfer)) return
+  event.preventDefault()
+  const allowed = canAskWithText.value && !referenceBusy.value
+  event.dataTransfer.dropEffect = allowed ? 'copy' : 'none'
+  if (allowed && !fileDragDepth.value) fileDragDepth.value = 1
+}
+const handleFileDragLeave = (event: DragEvent) => {
+  if (fileDragDepth.value && isReferenceDrag(event.dataTransfer)) fileDragDepth.value--
+}
+const handleFileDrop = (event: DragEvent) => {
+  resetFileDrag()
+  const transfer = event.dataTransfer
+  if (!transfer || !isReferenceDrag(transfer)) return
+  event.preventDefault()
+  if (isWorkspaceDrag(transfer)) void importWorkspaceReferences(parseWorkspaceFileTransfer(transfer.getData(WORKSPACE_FILE_DRAG_TYPE)))
+  else void importReferenceFiles(transfer.files)
+}
+
+const showReferenceSnapshot = (reference: AgentReference, sent: boolean) => {
+  if (referenceMode.value) closeReferencePicker()
+  workspaceStore.openAgentReferencePreview(reference, sent)
+}
+
+const removeDraftReference = (id: number) => {
+  referenceDrafts.remove(id)
+}
+
+const selectFirstReference = (event: KeyboardEvent) => {
+  if (event.isComposing) return
+  event.preventDefault()
+  const path = matchingReferencePaths.value[0]
+  if (path) void addFileReference(path)
+}
+
+const handleAgentSelection = (event: Event) => {
+  const detail = (event as CustomEvent<{ workspaceId: string; reference: Extract<AgentReference, { kind: 'selection' }> }>).detail
+  if (!detail || detail.workspaceId !== workspaceStore.activeWorkspaceId || !canAskWithText.value) return
+  closeReferencePicker()
+  referenceError.value = referenceDrafts.add(detail.reference) || ''
 }
 
 const appendMessage = (role: 'assistant' | 'user' | 'system', text: string, actions?: AiAssistantMessageAction[], meta?: { aiName?: string }) => {
@@ -239,9 +486,12 @@ const copySelectedContextText = async () => {
 
 const pasteIntoComposer = async () => {
   if (aiContextMenu.value.source !== 'composer') return
-  const text = await navigator.clipboard.readText()
-  appendToDraft(text)
   closeAiContextMenu()
+  const scope = referenceDrafts.scope.value
+  if (await importSystemClipboard(false)) return
+  const request = referenceRequest
+  const text = await navigator.clipboard.readText()
+  if (scope === referenceDrafts.scope.value && request === referenceRequest) appendToDraft(text)
 }
 
 const addSelectionToComposer = () => {
@@ -250,25 +500,21 @@ const addSelectionToComposer = () => {
   closeAiContextMenu()
 }
 
-const explainSelection = async () => {
+const quoteChatSelection = () => {
   if (aiContextMenu.value.source !== 'messages') return
-  const selectedText = aiContextMenu.value.selectedText.trim()
-  if (!selectedText) return
-
-  const prompt = `请解释以下内容：\n\n${selectedText}`
+  const text = aiContextMenu.value.selectedText
   closeAiContextMenu()
-
-  if (!canAskWithText.value) {
-    appendToDraft(prompt)
-    return
-  }
-
-  question.value = prompt
-  await nextTick()
-  askQuestion().catch(console.error)
+  if (!text || !canAskWithText.value || referenceBusy.value) return
+  closeReferencePicker()
+  referenceError.value = referenceDrafts.add({ kind: 'text', text }) || ''
+  void nextTick(() => composerRef.value?.focus())
 }
 
 const handleDocumentClick = (event: MouseEvent) => {
+  if (referenceMode.value && event.target instanceof Node
+    && !referencePopup.value?.contains(event.target) && !(event.target instanceof Element && event.target.closest('[data-agent-reference-card]'))) {
+    closeReferencePicker()
+  }
   if (!aiContextMenu.value.visible) return
   if (contextMenuRef.value?.contains(event.target as Node)) return
   closeAiContextMenu()
@@ -306,16 +552,22 @@ const indexWorkspace = async () => {
 const askQuestion = async () => {
   const workspaceId = getActiveWorkspaceId()
   const text = question.value.trim()
-  if (!workspaceId || !text || isGenerating.value) return
+  if (!workspaceId || !text || isGenerating.value || referenceMode.value || referenceBusy.value) return
+  const draft = referenceDrafts.capture()
   const conversationId = workspaceStore.ensureAiAssistantConversationForRequest()
+  const submitted = referenceDrafts.moveToActive(draft)
   const result = await aiAssistStore.startAgentInConversation({
     workspaceId,
     conversationId,
     text,
     aiName: aiDisplayName.value,
+    references: submitted.entries.map(entry => entry.reference),
   })
+  if (result?.errorDisplayed || (result?.success && !('cancelled' in result && result.cancelled))) referenceDrafts.consume(submitted)
   if (!result?.success && result?.error && !result.errorDisplayed) {
-    appendMessage('system', result.error)
+    if (workspaceStore.activeWorkspaceId === workspaceId) {
+      workspaceStore.appendAiAssistantMessageToConversation(conversationId, 'system', result.error)
+    }
   }
   scrollToBottom()
 }
@@ -344,6 +596,14 @@ const copyMessage = async (message: AiAssistantMessage) => {
 }
 
 const handleComposerKeydown = (event: KeyboardEvent) => {
+  const caret = composerRef.value?.selectionStart ?? 0
+  if (event.key === '@' && !event.isComposing && !event.altKey && !event.ctrlKey && !event.metaKey
+    && !referenceMode.value && !referenceBusy.value && canAskWithText.value && caret === composerRef.value?.selectionEnd
+    && (caret === 0 || /\s/u.test(question.value[caret - 1]))) {
+    event.preventDefault()
+    void openReferencePicker()
+    return
+  }
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
 
   event.preventDefault()
@@ -373,6 +633,8 @@ const backfillLegacyAiNames = () => {
 
 const createConversation = () => {
   // AI/index request state is managed by aiAssistStore
+  closeReferencePicker()
+  referenceDrafts.resetTemporary()
   workspaceStore.startTemporaryAiAssistantConversation()
   scrollToBottom()
   nextTick(() => composerRef.value?.focus())
@@ -380,6 +642,8 @@ const createConversation = () => {
 
 onMounted(() => {
   document.addEventListener('click', handleDocumentClick)
+  window.addEventListener('blur', resetFileDrag)
+  window.addEventListener('looma:quote-agent-selection', handleAgentSelection)
   aiAssistStore.ensureAgentStreamEventSubscription()
   workspaceStore.removeAiAssistantMessagesByText(['Not Found'])
   backfillLegacyAiNames()
@@ -391,8 +655,15 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener('click', handleDocumentClick)
+  window.removeEventListener('blur', resetFileDrag)
+  window.removeEventListener('looma:quote-agent-selection', handleAgentSelection)
+  closeReferencePicker()
 })
 
+watch(referenceDrafts.scope, () => {
+  resetFileDrag()
+  closeReferencePicker()
+}, { flush: 'sync' })
 watch([() => workspaceStore.activeWorkspaceId, activeConversationId, messages], scrollToBottom)
 watch(question, resizeComposer)
 watch(() => workspaceStore.activeWorkspaceId, (_nextWorkspaceId, oldWorkspaceId) => {
@@ -412,7 +683,15 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
 </script>
 
 <template>
-  <div class="relative h-full min-h-0 overflow-hidden flex flex-col bg-panel text-text-main">
+  <div class="relative h-full min-h-0 overflow-hidden flex flex-col bg-panel text-text-main"
+    @dragenter.capture="handleFileDragEnter" @dragover.capture="handleFileDragOver"
+    @dragleave.capture="handleFileDragLeave" @dragend.capture="resetFileDrag" @drop.capture="handleFileDrop"
+  >
+    <div v-if="fileDragDepth && canAskWithText" class="pointer-events-none absolute inset-0 z-[60] grid place-items-center bg-panel/85 p-3" role="status">
+      <div class="grid h-full w-full place-content-center justify-items-center gap-2 rounded-xl border-2 border-dashed border-accent bg-accent-soft text-sm font-medium text-accent">
+        <Paperclip :size="24" /> 松开以引用文件
+      </div>
+    </div>
     <header class="shrink-0 bg-panel px-3 py-3">
       <div class="flex items-center gap-2">
         <div class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent shadow-sm">
@@ -539,6 +818,13 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
               </template>
             </div>
 
+            <AgentReferenceRow
+              v-if="message.role === 'user' && message.references?.length"
+              class="mb-1.5 ml-auto w-fit"
+              :entries="message.references.map((reference, id) => ({ id, reference }))"
+              :label-for="referenceLabel"
+              @preview="reference => showReferenceSnapshot(reference, true)"
+            />
             <div
               :data-chat-workspace-id="message.role === 'assistant' ? workspaceStore.activeWorkspaceId : undefined"
               @click="message.role === 'assistant' && handleChatMarkdownLink($event)"
@@ -547,6 +833,7 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
                 'break-words text-sm leading-6 select-text',
                 message.role === 'assistant' ? 'mx-auto max-w-[760px] px-1 py-1 text-text-main' : '',
                 message.role === 'user' ? 'whitespace-pre-wrap' : '',
+                message.role === 'user' && message.references?.length ? 'ml-auto w-fit max-w-full' : '',
                 highlightedQuestionId === message.id ? 'ring-2 ring-accent/40 ring-offset-2 ring-offset-panel' : '',
                 message.role === 'user'
                   ? 'rounded-2xl rounded-tr-md bg-accent px-3.5 py-3 text-white shadow-sm'
@@ -679,45 +966,30 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
         class="relative rounded-2xl border border-border-soft bg-panel-soft p-2.5 shadow-sm"
         @submit.prevent="askQuestion"
       >
-        <textarea
-          ref="composerRef"
-          v-model="question"
-          class="min-h-[58px] max-h-[168px] w-full resize-none overflow-y-hidden bg-transparent pr-10 text-sm leading-6 text-text-main outline-none placeholder:text-text-subtle disabled:text-text-muted select-text"
-          :placeholder="inputPlaceholder"
-          :disabled="!hasWorkspace || isGenerating || workspaceStore.isAiAssistantStateBlocked"
-          @keydown="handleComposerKeydown"
-          @contextmenu="openComposerContextMenu"
-        />
-        <div class="absolute right-2.5 top-2.5 z-20">
-          <AgentContextUsageRing
-            :usage="contextUsage"
-            :fallback-limit-tokens="contextWindowTokens"
+        <AgentReferenceRow class="mb-2" :entries="draftReferences" :label-for="referenceLabel" removable
+          @preview="reference => showReferenceSnapshot(reference, false)" @remove="removeDraftReference" />
+        <div class="relative">
+          <textarea
+            ref="composerRef"
+            v-model="question"
+            class="min-h-[58px] max-h-[168px] w-full resize-none overflow-y-hidden bg-transparent pr-10 text-sm leading-6 text-text-main outline-none placeholder:text-text-subtle disabled:text-text-muted select-text"
+            :placeholder="inputPlaceholder"
+            :disabled="!hasWorkspace || isGenerating || workspaceStore.isAiAssistantStateBlocked"
+            @keydown="handleComposerKeydown"
+            @paste="handleComposerPaste"
+            @contextmenu="openComposerContextMenu"
           />
+          <div class="absolute right-0 top-0 z-20">
+            <AgentContextUsageRing :usage="contextUsage" :fallback-limit-tokens="contextWindowTokens" />
+          </div>
         </div>
+        <p v-if="referenceError && !referenceMode" class="mt-2 text-xs text-danger" role="alert">{{ referenceError }}</p>
         <div class="flex items-center justify-between gap-2 pt-2">
-          <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
-            <!-- <button
-              class="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg border border-border-soft bg-panel px-2.5 text-[11px] text-text-muted disabled:cursor-default disabled:opacity-80"
-              type="button"
-              disabled
-            >
-              <Paperclip :size="12" />
-              附件
+          <div class="flex min-w-0 flex-wrap items-center gap-1">
+            <input ref="fileInput" type="file" accept=".md,.txt" multiple hidden @change="handleChosenFiles" @cancel="chooserRequest = undefined" />
+            <button type="button" class="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-text-muted hover:bg-accent-soft disabled:opacity-60" :disabled="!canAskWithText || referenceBusy" @click="chooseReferenceFiles">
+              <Paperclip :size="12" /> 引用文件
             </button>
-            <button
-              class="inline-flex h-7 shrink-0 items-center rounded-lg border border-border-soft bg-panel px-2.5 text-[11px] text-text-muted disabled:cursor-default disabled:opacity-80"
-              type="button"
-              disabled
-            >
-              @当前笔记
-            </button>
-            <button
-              class="inline-flex h-7 shrink-0 items-center rounded-lg border border-border-soft bg-panel px-2.5 text-[11px] text-text-muted disabled:cursor-default disabled:opacity-80"
-              type="button"
-              disabled
-            >
-              /指令
-            </button> -->
           </div>
 
           <button
@@ -743,6 +1015,25 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
           </button>
         </div>
       </form>
+      <div v-if="referenceMode" ref="referencePopup"
+        class="absolute inset-x-3 bottom-full z-40 mb-1.5 max-h-[min(19rem,42vh)] space-y-2 overflow-y-auto rounded-xl border border-border-soft bg-panel p-2 text-xs shadow-xl"
+        role="dialog" aria-label="选择工作空间笔记"
+        @keydown.esc.stop.prevent="closeReferencePicker(true)"
+      >
+        <div class="flex items-center justify-between gap-1">
+          <span class="min-w-0 break-all font-medium">选择工作空间笔记</span>
+          <button type="button" class="shrink-0 rounded p-0.5 text-text-muted hover:bg-accent-soft" aria-label="关闭引用弹窗" @click="closeReferencePicker(true)"><X :size="14" /></button>
+        </div>
+        <input ref="referenceInput" v-model="referenceSearch" type="search" class="w-full rounded border border-border-soft bg-panel-soft px-2 py-1" aria-label="搜索工作空间笔记" placeholder="搜索文件名或路径" @keydown.enter.stop="selectFirstReference" />
+        <p v-if="referenceBusy" class="text-text-muted" role="status">正在读取…</p>
+        <p v-else-if="!matchingReferencePaths.length && !referenceError" class="text-text-muted">没有匹配的笔记。</p>
+        <ul v-else class="max-h-36 overflow-y-auto">
+          <li v-for="path in matchingReferencePaths" :key="path">
+            <button type="button" class="block w-full truncate rounded px-2 py-1.5 text-left hover:bg-accent-soft focus-visible:bg-accent-soft" :title="path" @click="addFileReference(path)">{{ path }}</button>
+          </li>
+        </ul>
+        <p v-if="referenceError" class="text-danger" role="alert">{{ referenceError }}</p>
+      </div>
     </footer>
 
     <div
@@ -783,10 +1074,11 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
         v-if="aiContextMenu.source === 'messages' && aiContextMenu.selectedText"
         type="button"
         class="flex w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent-soft"
-        @click="explainSelection"
+        :disabled="!canAskWithText || referenceBusy"
+        @click="quoteChatSelection"
       >
-        <Sparkles :size="14" class="text-text-muted" />
-        <span>AI解释</span>
+        <Paperclip :size="14" class="text-text-muted" />
+        <span>引用到 Agent</span>
       </button>
     </div>
   </div>

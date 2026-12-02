@@ -7,6 +7,7 @@ import Editor from './Editor.vue'
 const props = defineProps<{
   filePath: string
   relativeFilePath: string
+  workspaceId?: string | null
   content: string
   saveTrigger: number
 }>()
@@ -135,6 +136,8 @@ defineExpose({
         mode="plaintext"
         :initialContent="localContent"
         :filePath="props.filePath"
+        :relative-file-path="props.relativeFilePath"
+        :workspace-id="props.workspaceId"
         :fontSize="fontSize"
         :wordWrap="wordWrap"
         @change="(v) => { localContent = v; emit('update:content', v, props.relativeFilePath) }"

@@ -5,6 +5,7 @@ import TableSizePicker from '../TableSizePicker.vue'
 import type { MenuPresentationItem } from './menuPresentation'
 withDefaults(defineProps<{
   mode?: 'default' | 'table'
+  compact?: boolean
   textStyleIcons?: readonly MenuPresentationItem[]
   blockStyleIcons?: readonly MenuPresentationItem[]
   listItems?: readonly MenuPresentationItem[]
@@ -52,7 +53,7 @@ const releaseAction = (item: MenuPresentationItem, event: PointerEvent) => {
 
 <template>
   <div ref="root" role="menu" aria-label="编辑菜单" class="w-64 bg-panel border border-border-soft rounded-lg shadow-xl py-2 pointer-events-auto flex flex-col" @contextmenu.prevent @pointermove="trackRightDrag">
-    <div v-if="mode === 'default'" class="flex flex-col">
+    <div v-if="!compact && mode === 'default'" class="flex flex-col">
       <div class="flex flex-col gap-2 px-3 py-1.5" @mouseenter="activeItem = null">
         <template v-for="(items, gridIndex) in [textStyleIcons, blockStyleIcons]" :key="gridIndex">
           <div v-if="gridIndex" class="h-px bg-accent-soft my-1"></div>
@@ -76,14 +77,14 @@ const releaseAction = (item: MenuPresentationItem, event: PointerEvent) => {
         </button>
       </div>
     </div>
-    <div v-else class="px-1 py-1 flex flex-col gap-0.5">
+    <div v-else-if="!compact" class="px-1 py-1 flex flex-col gap-0.5">
       <button v-for="item in tableItems" :key="item.id" type="button" role="menuitem" :data-action="item.id" :disabled="item.disabled"
         class="flex items-center gap-3 px-3 py-1.5 text-sm text-text-main hover:bg-accent-soft cursor-pointer rounded mx-1 transition-colors text-left disabled:opacity-40" @click="activate(item)" @pointerup="releaseAction(item, $event)">
         <component :is="item.icon" v-if="item.icon" :size="15" class="text-text-muted" /><span>{{ item.label }}</span>
       </button>
     </div>
-    <div class="h-px bg-accent-soft my-1"></div>
-    <div class="px-1 pb-1 flex flex-col gap-0.5">
+    <div v-if="!compact" class="h-px bg-accent-soft my-1"></div>
+    <div class="px-1 flex flex-col gap-0.5" :class="{ 'pb-1': !compact }">
       <button v-for="item in clipboardItems" :key="item.id" type="button" role="menuitem" :data-action="item.id" :disabled="item.disabled"
         class="flex items-center justify-between gap-3 px-3 py-1.5 text-sm text-text-main hover:bg-accent-soft cursor-pointer rounded mx-1 transition-colors text-left disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent" @click="activate(item)" @pointerup="releaseAction(item, $event)">
         <span class="flex items-center gap-3"><component :is="item.icon" v-if="item.icon" :size="15" class="text-text-muted" />{{ item.label }}</span>

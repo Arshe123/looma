@@ -25,7 +25,7 @@ const agentApi = {
 const installElectronApiStub = () => {
   (globalThis as any).window = globalThis.window || globalThis
   ;(globalThis as any).window.electronAPI = {
-    workspaceAi: { set: vi.fn().mockResolvedValue({ success: true }) },
+    workspaceAi: { set: vi.fn().mockResolvedValue({ success: true }), setDraft: vi.fn().mockResolvedValue({ success: true }) },
     file: {
       readMarkdown: vi.fn().mockResolvedValue({ success: true, data: 'Agent applied\n' }),
       writeMarkdown: vi.fn().mockResolvedValue({ success: true }),
@@ -75,6 +75,96 @@ describe('agent stream state', () => {
     const settings = useSettingsStore()
     settings.settings.ai.chat.provider = 'openai'
     settings.settings.ai.chat.model = 'gpt-4o-mini'
+  })
+
+  it('sends a detached reference snapshot and replays the identical user input without changing the title', async () => {
+    const workspace = useWorkspaceStore()
+    const conversationId = createConversation()
+    const store = useAiAssistantStore()
+    const references = [{ kind: 'selection' as const, path: 'notes.md', startLine: 2, endLine: 3, text: '引用\n原文' }]
+    const started = store.startAgentInConversation({ workspaceId: 'workspace-1', conversationId, text: '请解释', aiName: 'AI', references })
+    references[0].text = '编辑后的内容'
+    expect(await started).toEqual({ success: true })
+    const sent = workspace.getAiAssistantConversationById(conversationId)!
+    expect(sent.title).toBe('请解释')
+    expect(sent.messages.find(message => message.role === 'user')).toMatchObject({ text: '请解释', references: [{ ...references[0], text: '引用\n原文' }] })
+    const input = agentApi.start.mock.lastCall?.[2].input
+    expect(input).toContain('请解释')
+    expect(input).toContain('notes.md')
+    expect(input).toContain('引用')
+    expect(input).not.toContain('编辑后的内容')
+    expect(await store.buildConversationHistoryForRequest(conversationId, '继续')).toContainEqual({ role: 'user', content: input })
+  })
+
+  it('rejects serialized input over the Electron limit before preparing history or clearing the draft', async () => {
+    const conversationId = createConversation()
+    const workspace = useWorkspaceStore()
+    workspace.setAiAssistantDraft('请检查')
+    const store = useAiAssistantStore()
+    const prepare = vi.spyOn(store, 'buildConversationHistoryForRequest')
+    const references = [{ kind: 'text' as const, text: '\\'.repeat(8192) }, { kind: 'text' as const, text: '"'.repeat(8192) }]
+    const result = await store.startAgentInConversation({ workspaceId: 'workspace-1', conversationId, text: '请检查', aiName: 'AI', references })
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('过长') })
+    expect(prepare).not.toHaveBeenCalled()
+    expect(agentApi.start).not.toHaveBeenCalled()
+    expect(workspace.getAiAssistantConversationById(conversationId)?.draft).toBe('请检查')
+    expect(workspace.getAiAssistantConversationById(conversationId)?.messages.some(message => message.role === 'user')).toBe(false)
+  })
+
+  it('rejects a question and references that exceed the configured model input budget together', async () => {
+    const conversationId = createConversation()
+    const chat = useSettingsStore().settings.ai.chat
+    chat.modelContext = { key: getChatModelContextKey(chat), discovered: { contextWindowTokens: 5000, maxInputTokens: 1000 } }
+    const result = await useAiAssistantStore().startAgentInConversation({
+      workspaceId: 'workspace-1', conversationId, text: '中'.repeat(400), aiName: 'AI', references: [{ kind: 'text', text: '汉'.repeat(700) }],
+    })
+    expect(result).toMatchObject({ success: false, error: expect.stringContaining('上下文') })
+    expect(agentApi.start).not.toHaveBeenCalled()
+    expect(window.electronAPI.agent.summarizeConversation).not.toHaveBeenCalled()
+  })
+
+  it('budgets the attached snapshots and summarizes complete earlier turns under pressure', async () => {
+    const conversationId = createConversation()
+    const workspace = useWorkspaceStore()
+    const chat = useSettingsStore().settings.ai.chat
+    chat.modelContext = { key: getChatModelContextKey(chat), overrideTokens: 1000 }
+    const previousText = '旧'.repeat(400)
+    workspace.appendAiAssistantMessageToConversation(conversationId, 'user', '旧问题', undefined, { references: [{ kind: 'text', text: previousText }] })
+    workspace.appendAiAssistantMessageToConversation(conversationId, 'assistant', '旧回答')
+    const store = useAiAssistantStore()
+    const history = await store.buildConversationHistoryForRequest(conversationId, '续问')
+    expect(history[0].content).toContain(previousText)
+    expect(window.electronAPI.agent.summarizeConversation).not.toHaveBeenCalled()
+    const result = await store.startAgentInConversation({ workspaceId: 'workspace-1', conversationId, text: '续问', aiName: 'AI', references: [{ kind: 'text', text: '新'.repeat(320) }] })
+    expect(result).toEqual({ success: true })
+    expect(window.electronAPI.agent.summarizeConversation).toHaveBeenCalledWith(history, 1200)
+    expect(agentApi.start.mock.lastCall?.[2].history).toEqual([{ role: 'system', content: expect.stringContaining('摘要') }])
+  })
+
+  it('clears only the originating draft when switching conversations during preparation', async () => {
+    const workspace = useWorkspaceStore()
+    workspace.activeWorkspaceId = 'workspace-1'
+    const conversationId = createConversation()
+    workspace.setAiAssistantDraft('请解释')
+    const started = useAiAssistantStore().startAgentInConversation({ workspaceId: 'workspace-1', conversationId, text: '请解释', aiName: 'AI' })
+    const next = createConversation()
+    workspace.setAiAssistantDraft('另一段草稿')
+    expect(await started).toEqual({ success: true })
+    expect(workspace.getAiAssistantConversationById(conversationId)?.draft).toBe('')
+    expect(workspace.getAiAssistantConversationById(next)?.draft).toBe('另一段草稿')
+    expect(agentApi.start).toHaveBeenCalledWith(expect.any(String), 'workspace-1', expect.objectContaining({ conversationId }))
+  })
+
+  it('does not send after the originating workspace scope is replaced', async () => {
+    const workspace = useWorkspaceStore()
+    workspace.activeWorkspaceId = 'workspace-1'
+    const conversationId = createConversation()
+    workspace.setAiAssistantDraft('请解释')
+    const started = useAiAssistantStore().startAgentInConversation({ workspaceId: 'workspace-1', conversationId, text: '请解释', aiName: 'AI' })
+    workspace.activeWorkspaceId = 'workspace-2'
+    expect(await started).toMatchObject({ success: true, cancelled: true })
+    expect(workspace.getAiAssistantConversationById(conversationId)?.draft).toBe('请解释')
+    expect(agentApi.start).not.toHaveBeenCalled()
   })
 
   it('hydrates canonical tool observations before assembling a new request after reload', async () => {

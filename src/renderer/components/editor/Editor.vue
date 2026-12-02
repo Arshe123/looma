@@ -23,11 +23,13 @@ import { getDroppedFilePaths, isSupportedDroppedImagePath } from '@/shared/utils
 import { formatMarkdownImage } from '@/shared/utils/tiptap-image-insertion'
 import { importImageBatch } from '@/shared/utils/image-import-batch'
 import EditorDropAlert from './EditorDropAlert.vue'
+import SourceSelectionQuoteMenu from './SourceSelectionQuoteMenu.vue'
 
 const props = withDefaults(defineProps<{
   initialContent: string;
   filePath: string;
   relativeFilePath?: string;
+  workspaceId?: string | null;
   mode?: 'markdown' | 'plaintext';
   fontSize?: number;
   wordWrap?: boolean;
@@ -49,6 +51,8 @@ const isExternalDocument = inject(externalDocumentKey, false)
 const dropErrorMessage = ref('');
 const dropTechnicalDetail = ref('');
 let editor: EditorView | null = null;
+const quoteMenu = ref<InstanceType<typeof SourceSelectionQuoteMenu> | null>(null)
+const getEditor = () => editor
 let saveTimeout: any = null;
 let applyingExternalUpdate = false;
 let scrollSyncFrame: number | null = null;
@@ -544,7 +548,8 @@ defineExpose({
 
 <template>
   <div class="relative h-full w-full bg-surface border-r border-border-soft flex flex-col">
-    <div ref="editorContainer" class="flex-1 overflow-hidden h-full"></div>
+    <div ref="editorContainer" class="flex-1 overflow-hidden h-full" @contextmenu="quoteMenu?.open($event)"></div>
+    <SourceSelectionQuoteMenu v-if="workspaceId" ref="quoteMenu" :workspace-id="workspaceId" :relative-file-path="relativeFilePath" :get-view="getEditor" />
     <EditorDropAlert
       :open="Boolean(dropErrorMessage)"
       :message="dropErrorMessage"

@@ -26,6 +26,8 @@ export interface ContinuousMarkdownMenusOptions {
   insertTable: (view: EditorView, rows: number, columns: number) => boolean
   canRunAction?: (id: string) => boolean
   hasTableSelection?: (state: EditorState) => boolean
+  canQuote?: (state: EditorState) => boolean
+  quote?: (view: EditorView) => void
   clipboard?: (action: 'copy' | 'copy-source' | 'paste', range?: { from: number; to: number }) => boolean | Promise<boolean>
 }
 
@@ -529,8 +531,16 @@ export function continuousMarkdownMenus(options: ContinuousMarkdownMenusOptions)
       const items: MenuItem[] = contextClipboardItems({
         isMac: /mac|darwin/i.test(options.platform), reference,
         sourceCopyShortcut: options.appShortcuts().copySource,
+        quoteSelection: options.canQuote?.(state),
         sourceCopy: !!target || !!options.hasTableSelection?.(state) || getContinuousMenuContext(state).copySource, readOnly: !editable,
-      }).map(item => ({ ...item, activate: () => { void this.clipboard(item.id === 'paste' ? 'paste' : item.id === 'copy-source' ? 'copy-source' : 'copy', item.id !== 'paste' ? target ?? undefined : undefined) } }))
+      }).map(item => ({ ...item, activate: () => {
+        if (item.id === 'quote-agent-selection') {
+          this.close()
+          if (options.canQuote?.(this.view.state)) options.quote?.(this.view)
+          return
+        }
+        void this.clipboard(item.id === 'paste' ? 'paste' : item.id === 'copy-source' ? 'copy-source' : 'copy', item.id !== 'paste' ? target ?? undefined : undefined)
+      } }))
       if (editable && getContinuousMenuContext(state).table) items.push(...continuousTableMenuItems().map(item => ({ ...item, activate: () => { this.action(item.id) } })))
       this.show(items, { left: event.clientX, top: event.clientY }, true, getContinuousMenuContext(state).table)
       // NoteLinkPreview's public DOM contract is contextmenu on a note anchor

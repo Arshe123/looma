@@ -93,6 +93,7 @@ const props = defineProps<{
   content: string
   filePath: string
   relativeFilePath: string
+  workspaceId?: string | null
   showLineNumbers: boolean
   noteRelations?: NoteTitleRelations
 }>()
@@ -1054,6 +1055,7 @@ defineExpose({
       v-if="editor"
       :editor="editor"
       :relative-file-path="props.relativeFilePath"
+      :workspace-id="props.workspaceId"
       @insert-image="imageInsertDialogOpen = true"
       @copy="(text) => copyRichTextSelection(text).catch(console.error)"
       @copy-source="(text) => copyRichTextSource(text).catch(console.error)"

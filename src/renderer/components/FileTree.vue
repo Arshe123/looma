@@ -20,6 +20,7 @@ import { handleFileTreeGlobalKeyDown } from '@/shared/utils/file-tree-shortcuts'
 import { formatAppShortcut } from '@/shared/utils/app-shortcuts'
 import { appendTreeGuides, type TreeGuidedRow } from '@/shared/utils/tree-row-guides'
 import { captureFileTreeDrop } from '@/shared/utils/external-file-drop'
+import { WORKSPACE_FILE_DRAG_TYPE, parseWorkspaceFileTransfer } from '@/shared/utils/workspace-file-transfer'
 import { isMacPlatform } from '../../shared/utils/window-chrome'
 import { getFileTreeRowVisualState } from '@/shared/utils/file-tree-display'
 import NoteTemplateDialog from './templates/NoteTemplateDialog.vue'
@@ -394,8 +395,11 @@ const onDragStart = (event: DragEvent, entry: FsEntry) => {
     workspaceStore.selectPath(entry.relativePath, false, false)
   }
 
-  event.dataTransfer?.setData('text/plain', JSON.stringify(pathsToDrag))
-  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (event.dataTransfer && workspaceId) {
+    event.dataTransfer.setData(WORKSPACE_FILE_DRAG_TYPE, JSON.stringify({ workspaceId, paths: pathsToDrag }))
+    event.dataTransfer.effectAllowed = 'copyMove'
+  }
 
   const dragImage = document.createElement('div')
   dragImage.textContent = pathsToDrag.length > 1 ? `Move ${pathsToDrag.length} items` : entry.name
@@ -409,6 +413,7 @@ const onDropToDir = async (event: DragEvent, dirRelativePath: string) => {
   event.preventDefault()
   externalDropRowKey.value = ''
   const dropPayload = captureFileTreeDrop(event.dataTransfer)
+  const internalPayload = event.dataTransfer?.getData(WORKSPACE_FILE_DRAG_TYPE)
   const targetDir = await getParentDirFromPath(dirRelativePath)
 
   if (dropPayload.kind === 'external') {
@@ -444,8 +449,11 @@ const onDropToDir = async (event: DragEvent, dirRelativePath: string) => {
   let draggedPaths: string[] = []
 
   try {
+    const transfer = internalPayload ? parseWorkspaceFileTransfer(internalPayload) : undefined
+    if (internalPayload && (!transfer || transfer.workspaceId !== workspaceStore.activeWorkspaceId)) return
     const data = dropPayload.text
-    if (data) {
+    if (transfer) draggedPaths = transfer.paths
+    else if (data) {
       const parsed = JSON.parse(data)
       if (Array.isArray(parsed)) draggedPaths = parsed
     }
@@ -593,6 +601,8 @@ const handleCopyEntries = () => {
   const paths = clipboardPaths()
   if (paths.length === 0) return
   fileClipboard.value = { mode: 'copy', paths }
+  const workspaceId = workspaceStore.activeWorkspaceId
+  if (workspaceId) void window.electronAPI.fs.copyWorkspaceFileReferences(workspaceId, paths).catch(console.error)
   closeMenu()
 }
 

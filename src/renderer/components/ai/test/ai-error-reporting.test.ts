@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
+import { computed } from 'vue'
 import { readFileSync } from 'node:fs'
 import { parse } from '@vue/compiler-sfc'
 import ts from 'typescript'
 import { useWorkspaceStore } from '../../../stores/workspace'
 import { useAiAssistantStore } from '../../../stores/ai-assistant'
+import { useAgentReferenceDrafts } from '../useAgentReferenceDrafts'
 
 // Exercise the component's actual handlers with real stores, without mounting browser-only UI.
 const script = parse(readFileSync('src/renderer/components/ai/AiAssistant.vue', 'utf8')).descriptor.scriptSetup!.content
@@ -18,11 +20,13 @@ const handlerCode = ts.transpileModule(handlers.map(statement => statement.getTe
 
 const createHandlers = () => {
   const workspace = useWorkspaceStore()
-  return new Function('workspaceStore', 'aiAssistStore', 'getActiveWorkspaceId', 'question', 'isGenerating', 'aiDisplayName', 'isBuildIndexDisabled', 'scrollToBottom',
+  const drafts = useAgentReferenceDrafts(computed(() => workspace.activeWorkspaceId), computed(() => workspace.aiAssistant.activeConversationId))
+  const handlers = new Function('workspaceStore', 'aiAssistStore', 'getActiveWorkspaceId', 'question', 'isGenerating', 'aiDisplayName', 'isBuildIndexDisabled', 'scrollToBottom', 'referenceMode', 'referenceBusy', 'referenceDrafts',
     `${handlerCode}\nreturn { askQuestion, indexWorkspace }`)(
     workspace, useAiAssistantStore(), () => workspace.activeWorkspaceId,
-    { value: '检查工作空间' }, { value: false }, { value: '测试模型' }, { value: false }, () => {},
+    { value: '检查工作空间' }, { value: false }, { value: '测试模型' }, { value: false }, () => {}, { value: false }, { value: false }, drafts,
   ) as { askQuestion: () => Promise<void>; indexWorkspace: () => Promise<void> }
+  return { ...handlers, drafts }
 }
 
 const errorMessage = '服务暂时不可用，请稍后重试。'
@@ -76,11 +80,28 @@ describe('AI startup error reporting', () => {
   it('keeps a system notice when context preparation fails before an assistant message exists', async () => {
     vi.spyOn(useAiAssistantStore(), 'buildConversationHistoryForRequest').mockRejectedValue(new Error(errorMessage))
 
-    await createHandlers().askQuestion()
+    const handlers = createHandlers()
+    handlers.drafts.add({ kind: 'text', text: '引用草稿' })
+    await handlers.askQuestion()
 
     expect(api.agent.runStream.start).not.toHaveBeenCalled()
     expect(messages()).toHaveLength(1)
     expect(messages()[0]).toMatchObject({ role: 'system', text: errorMessage })
+    expect(handlers.drafts.entries.value).toHaveLength(1)
+  })
+
+  it('moves a new conversation’s references to the sent user message and clears its attachment draft', async () => {
+    const workspace = useWorkspaceStore()
+    workspace.startTemporaryAiAssistantConversation()
+    const handlers = createHandlers()
+    const reference = { kind: 'text', text: '引用原文' } as const
+    handlers.drafts.add(reference)
+    api.agent.runStream.start.mockResolvedValue({ success: true })
+    await handlers.askQuestion()
+
+    const conversation = workspace.getAiAssistantConversationById(workspace.aiAssistant.activeConversationId!)
+    expect(conversation?.messages.find(message => message.role === 'user')).toMatchObject({ text: '检查工作空间', references: [reference] })
+    expect(handlers.drafts.entries.value).toEqual([])
   })
 
   it('keeps a system notice when index validation fails before a message exists', async () => {

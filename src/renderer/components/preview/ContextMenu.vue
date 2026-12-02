@@ -19,10 +19,12 @@ import type { MenuAction } from '@/shared/types/MenuAction'
 import { isMacPlatform } from '@/shared/utils/window-chrome'
 import { getInlineMarkdownLinkAtPosition } from '@/shared/utils/tiptap-inline-markdown'
 import { useSettingsStore } from '@/renderer/stores/settings'
+import { hasTiptapQuote, readTiptapQuote, useAgentSelectionQuote } from '../editor/agentSelectionQuote'
 
 const props = defineProps<{
   editor: Editor
   relativeFilePath: string
+  workspaceId?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -47,6 +49,8 @@ const quickCopyText = ref<string | null>(null)
 const sourceCopyAvailable = ref(false)
 const isMac = isMacPlatform(window.electronAPI.platform)
 const settingsStore = useSettingsStore()
+const selectionQuote = useAgentSelectionQuote(props)
+const quoteAvailable = ref(false)
 
 const menuRef = ref<HTMLElement | null>(null)
 let isDisposed = false
@@ -126,6 +130,7 @@ const handleContextMenu = (e: MouseEvent) => {
       ? formatMarkdownLink((anchorTarget.textContent || '').trim(), href)
       : null
   selectContextTarget(editor, e)
+  quoteAvailable.value = selectionQuote.available() && hasTiptapQuote(editor.state)
   sourceCopyAvailable.value = Boolean(quickCopyText.value) || selectionHasMarkdownSource(editor.state)
 
   visible.value = true
@@ -218,9 +223,14 @@ const closeMenu = (e: MouseEvent) => {
 }
 
 const clipboardItems = computed(() => contextClipboardItems({ isMac, reference: !!quickCopyText.value, sourceCopy: sourceCopyAvailable.value,
-  sourceCopyShortcut: settingsStore.appShortcuts.copySource }))
+  sourceCopyShortcut: settingsStore.appShortcuts.copySource, quoteSelection: quoteAvailable.value && selectionQuote.available() }))
 const handlePresentationAction = (id: string) => {
-  if (id === 'copy' || id === 'copy-source' || id === 'paste') handleClipboardAction(id)
+  if (id === 'quote-agent-selection') {
+    const editor = getEditor()
+    visible.value = false
+    tablePickerVisible.value = false
+    if (editor) void selectionQuote.quote(() => readTiptapQuote(editor.state))
+  } else if (id === 'copy' || id === 'copy-source' || id === 'paste') handleClipboardAction(id)
   else handleAction(tableMenuItems.find(item => item.id === id) ?? getMenuAction(id))
 }
 

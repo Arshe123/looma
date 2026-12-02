@@ -22,6 +22,7 @@ const NoteLinkPreview = defineAsyncComponent(() => import('../preview/NoteLinkPr
 
 const props = defineProps<{
   documentSession?: DocumentSession
+  workspaceId?: string | null
   filePath: string
   relativeFilePath: string
   content: string
@@ -513,6 +514,7 @@ defineExpose({
         :file-path="props.filePath"
         :relative-file-path="props.relativeFilePath"
         :is-partial="isPartial"
+        :workspace-id="props.workspaceId"
         :is-loading-more="isLoadingMore"
         :is-loading-full-content="isPreparingFullContent || isBackgroundLoading"
         :total-bytes="totalBytes"
@@ -533,6 +535,7 @@ defineExpose({
         :filePath="props.filePath"
         :relativeFilePath="props.relativeFilePath"
         @change="(v) => emit('update:content', v, props.relativeFilePath)"
+        :workspace-id="props.workspaceId"
         @save="(v) => emit('save', v, props.relativeFilePath)"
         @scroll-sync="syncSplitScrollFromEditor"
       />
@@ -572,6 +575,7 @@ defineExpose({
         :filePath="props.filePath"
         :relativeFilePath="props.relativeFilePath"
         :isPartial="isPartial"
+        :workspace-id="props.workspaceId"
         :isLoadingMore="isLoadingMore"
         :is-loading-full-content="isPreparingFullContent || isBackgroundLoading"
         :totalBytes="totalBytes"
@@ -592,6 +596,7 @@ defineExpose({
         :filePath="props.filePath"
         :relativeFilePath="props.relativeFilePath"
         :show-line-numbers="settingsStore.showLineNumbers"
+        :workspace-id="props.workspaceId"
         @update:content="(v) => emit('update:content', v, props.relativeFilePath)"
         @save="(v) => emit('save', v, props.relativeFilePath)"
         @edit-pending="emit('edit-pending', props.relativeFilePath)"

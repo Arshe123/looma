@@ -49,6 +49,7 @@ import type { AgentDiffViewState, AiAssistantConversation, AiAssistantMessage, A
 import { getAiAssistantConversationTitle, normalizeAiAssistantSourcePath, sortAiAssistantConversations } from './workspace-ai-utils'
 import { LARGE_NOTE_BYTES, NOTE_INITIAL_CHUNK_BYTES, NOTE_NEXT_CHUNK_BYTES } from '@/shared/utils/markdown-chunks'
 import { normalizeMarkdownNoteLinks } from '@/shared/utils/markdown-note-links'
+import { normalizeAgentReferences, type AgentReference } from '@/shared/utils/agent-references'
 import type { Result } from '@/shared/types/Result'
 export type { AgentDiffViewState, AiAssistantConversation, AiAssistantMessage, AiAssistantMessageAction, AiAssistantMessageRole, AiAssistantState, AiAssistantTimelineOutput, AiAssistantTimelineOutputType, AiAssistantTimelineStep, AiAssistantTimelineStepStatus, EditorSession, FileWorkspaceTab, FsEntry, OpenTextFileState, ResolvedThemeName, SettingsSectionId, SidebarPanelId, SidebarPanelState, SystemPageId, SystemWorkspaceTab, ThemeName, UndoAction, Workspace, WorkspaceMeta, WorkspaceTab } from './workspace-types'
 
@@ -244,10 +245,12 @@ const normalizeAiAssistantState = (state?: AiAssistantState | null): AiAssistant
       ).map((message) => {
         const timeline = normalizeTimeline(message.timeline)
         const agentSummary = normalizeAgentSummary((message as any).agentSummary)
+        const references = message.role === 'user' ? normalizeAgentReferences(message.references) : undefined
         return {
           id: message.id,
           role: message.role,
           text: message.text,
+          ...(references ? { references } : {}),
           createdAt: typeof message.createdAt === 'number' ? message.createdAt : message.id,
           aiName: typeof (message as any).aiName === 'string' && (message as any).aiName.trim()
             ? (message as any).aiName.trim()
@@ -368,6 +371,7 @@ export const useWorkspaceStore = defineStore('workspace', {
     activeSystemPage: null as SystemPageId | null,
     activeSettingsSection: 'appearance' as SettingsSectionId,
     activeAgentDiff: null as AgentDiffViewState | null,
+    activeAgentReferencePreview: null as { workspaceId: string; reference: AgentReference; sent: boolean } | null,
     sidebarLayout: createSidebarLayout(),
     aiAssistant: createDefaultAiAssistantState() as AiAssistantState,
     aiAssistantLoadStatus: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
@@ -705,16 +709,18 @@ export const useWorkspaceStore = defineStore('workspace', {
       role: AiAssistantMessage['role'],
       text: string,
       actions?: AiAssistantMessageAction[],
-      meta?: Pick<AiAssistantMessage, 'aiName' | 'taskId' | 'runId' | 'mode' | 'modelIdentity' | 'agentSummary'>,
+      meta?: Pick<AiAssistantMessage, 'aiName' | 'taskId' | 'runId' | 'mode' | 'modelIdentity' | 'agentSummary' | 'references'>,
     ) {
       const conversation = this.getAiAssistantConversationById(conversationId)
       if (!conversation) return null
       const now = Date.now()
       const id = now + conversation.messages.length
+      const references = role === 'user' ? normalizeAgentReferences(meta?.references) : undefined
       conversation.messages.push({
         id,
         role,
         text,
+        ...(references ? { references } : {}),
         createdAt: now,
         aiName: role === 'assistant' && meta?.aiName?.trim() ? meta.aiName.trim() : undefined,
         actions,
@@ -1171,6 +1177,15 @@ export const useWorkspaceStore = defineStore('workspace', {
       return true
     },
 
+    openAgentReferencePreview(reference: AgentReference, sent: boolean) {
+      const workspaceId = this.activeWorkspaceId
+      if (!workspaceId || this.isWorkspaceTransitioning) return
+      const snapshot = normalizeAgentReferences([reference])?.[0]
+      if (!snapshot) return
+      this.activeAgentReferencePreview = { workspaceId, reference: snapshot, sent }
+      this.openSystemTab('agent-reference-preview')
+    },
+
     closeSystemPage(page: SystemPageId) {
       this.closeTab(getSystemTabId(page)).catch(() => {})
     },
@@ -1242,6 +1257,8 @@ export const useWorkspaceStore = defineStore('workspace', {
         this.removeOpenedTextFileStates([tab.relativePath])
       } else if (tab.page === 'agent-diff') {
         this.activeAgentDiff = null
+      } else if (tab.page === 'agent-reference-preview') {
+        this.activeAgentReferencePreview = null
       }
     },
 
@@ -1773,6 +1790,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
       this.activeWorkspaceId = null
       this.previewTabId = ''
+      this.activeAgentReferencePreview = null
       this.resetActiveFileState()
       this.tabs = []
       this.visualTabSlots = []
@@ -1901,6 +1919,7 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async loadWorkspaceMeta(id: string) {
       this.aiAssistantLoadStatus = 'loading'
+      this.activeAgentReferencePreview = null
       this.previewTabId = ''
       const metaResult = await window.electronAPI.workspaceMeta.get(id)
       this.visualTabSlots = []
@@ -1927,6 +1946,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       this.noteOrder = metaResult.data.noteOrder || {}
       const legacyOpenedFiles = Array.isArray(metaResult.data.openedFiles) ? metaResult.data.openedFiles.map(normalizeDir) : []
       const restoredTabs = normalizeWorkspaceTabs(metaResult.data.tabs)
+        .filter(tab => tab.kind !== 'system' || tab.page !== 'agent-reference-preview')
       this.tabs = restoredTabs.length > 0 ? restoredTabs : createTabsFromOpenedFiles(legacyOpenedFiles)
 
       const activeTabIdFromMeta = typeof metaResult.data.activeTabId === 'string' ? metaResult.data.activeTabId : ''

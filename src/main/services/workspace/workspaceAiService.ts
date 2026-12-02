@@ -2,6 +2,7 @@ import fs from 'fs/promises'
 import { AiDraftPersistence } from './ai-draft-persistence'
 import path from 'path'
 import type { Result } from '../../../shared/types/Result'
+import { normalizeAgentReferences, type AgentReference } from '../../../shared/utils/agent-references'
 import { workspaceService } from './workspaceService'
 import { migrateLegacyAgentState } from '../agent/AgentLegacyMigration'
 
@@ -34,6 +35,7 @@ export interface AiAssistantState {
 }
 
 interface AiAssistantMessage {
+  references?: AgentReference[]
   id: number
   role: 'assistant' | 'user' | 'system'
   text: string
@@ -321,20 +323,24 @@ export const normalizeAiAssistantState = (value: unknown): AiAssistantState => {
           && (item.role === 'assistant' || item.role === 'user' || item.role === 'system')
           && typeof item.text === 'string',
         )
-        .map((item: any) => ({
-          id: item.id,
-          role: item.role,
-          text: item.text,
-          createdAt: typeof item.createdAt === 'number' ? item.createdAt : item.id,
-          aiName: typeof item.aiName === 'string' && item.aiName.trim() ? item.aiName.trim() : undefined,
-          actions: normalizeActions(item.actions),
-          timeline: normalizeTimeline(item.timeline),
-          ...(typeof item.taskId === 'string' && item.taskId.trim() ? { taskId: item.taskId.trim() } : {}),
-          ...(typeof item.runId === 'string' && item.runId.trim() ? { runId: item.runId.trim() } : {}),
-          ...(item.mode === 'rag' || item.mode === 'agent' ? { mode: item.mode } : {}),
-          ...(normalizeModelIdentity(item.modelIdentity) ? { modelIdentity: normalizeModelIdentity(item.modelIdentity) } : {}),
-          ...(normalizeAgentSummary(item.agentSummary) ? { agentSummary: normalizeAgentSummary(item.agentSummary) } : {}),
-        }))
+        .map((item: any) => {
+          const references = item.role === 'user' ? normalizeAgentReferences(item.references) : undefined
+          return {
+            id: item.id,
+            role: item.role,
+            text: item.text,
+            ...(references ? { references } : {}),
+            createdAt: typeof item.createdAt === 'number' ? item.createdAt : item.id,
+            aiName: typeof item.aiName === 'string' && item.aiName.trim() ? item.aiName.trim() : undefined,
+            actions: normalizeActions(item.actions),
+            timeline: normalizeTimeline(item.timeline),
+            ...(typeof item.taskId === 'string' && item.taskId.trim() ? { taskId: item.taskId.trim() } : {}),
+            ...(typeof item.runId === 'string' && item.runId.trim() ? { runId: item.runId.trim() } : {}),
+            ...(item.mode === 'rag' || item.mode === 'agent' ? { mode: item.mode } : {}),
+            ...(normalizeModelIdentity(item.modelIdentity) ? { modelIdentity: normalizeModelIdentity(item.modelIdentity) } : {}),
+            ...(normalizeAgentSummary(item.agentSummary) ? { agentSummary: normalizeAgentSummary(item.agentSummary) } : {}),
+          }
+        })
       : []
   )
 

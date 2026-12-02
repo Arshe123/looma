@@ -53,7 +53,7 @@ export const buildWorkspaceMetaPayload = (input: BuildWorkspaceMetaInput) => {
   const noteOrderPlain = cloneNoteOrder(input.noteOrder)
   const allTabs = normalizeWorkspaceTabs(input.tabs)
   const normalizedTabs = allTabs
-    .filter((tab) => tab.id !== input.previewTabId && !(tab.kind === 'system' && tab.page === 'agent-diff'))
+    .filter((tab) => tab.id !== input.previewTabId && !(tab.kind === 'system' && (tab.page === 'agent-diff' || tab.page === 'agent-reference-preview')))
   const openedFiles = Array.isArray(input.tabs)
     ? getFilePathsFromTabs(normalizedTabs)
     : (input.openedFiles ?? []).map(normalizeDir)

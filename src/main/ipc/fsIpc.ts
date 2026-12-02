@@ -1,8 +1,57 @@
-import { ipcMain, shell } from 'electron';
+import { clipboard, ipcMain, shell } from 'electron';
 import { getWorkspacePathById } from './workspaceIpc';
 import { fileSystemService, fileWatchService } from '../services/file/fileSystemService';
 import path from 'path';
 import { getWindowWorkspace } from '../services/workspace/windowWorkspaceContext';
+import { readAgentReference, readClipboardAgentAttachment } from '../services/file/agentReferenceService';
+import { AGENT_REFERENCE_MAX_COUNT } from '../../shared/utils/agent-references';
+import { parseWorkspaceFileTransfer, readWorkspaceFileClipboardHtml, workspaceFileClipboardHtml } from '../../shared/utils/workspace-file-transfer';
+
+ipcMain.handle('fs:readAgentReference', async (event, workspaceId: string, relativePath: string) => {
+  const ownsWorkspace = () => typeof workspaceId === 'string' && !!workspaceId && getWindowWorkspace(event.sender) === workspaceId;
+  const wrongWorkspace = { success: false, error: 'Window does not own this workspace' };
+  if (!ownsWorkspace()) return wrongWorkspace;
+  const workspacePath = await getWorkspacePathById(workspaceId);
+  if (!ownsWorkspace()) return wrongWorkspace;
+  if (!workspacePath) return { success: false, error: 'Workspace not found' };
+  const result = await readAgentReference(workspacePath, relativePath);
+  return ownsWorkspace() ? result : wrongWorkspace;
+});
+
+ipcMain.handle('fs:copyWorkspaceFileReferences', (event, workspaceId: string, paths: unknown) => {
+  if (!workspaceId || getWindowWorkspace(event.sender) !== workspaceId || !Array.isArray(paths)) return { success: false };
+  const transfer = parseWorkspaceFileTransfer(JSON.stringify({ workspaceId, paths }));
+  if (!transfer) return { success: false };
+  clipboard.write({ text: transfer.paths.join('\n'), html: workspaceFileClipboardHtml(transfer) });
+  return { success: true };
+});
+
+ipcMain.handle('fs:readAgentClipboardReferences', async (event, workspaceId: string, limit: number) => {
+  const ownsWorkspace = () => !!workspaceId && getWindowWorkspace(event.sender) === workspaceId;
+  if (!ownsWorkspace() || !Number.isSafeInteger(limit) || limit < 1 || limit > AGENT_REFERENCE_MAX_COUNT) return { success: false };
+  const transfer = readWorkspaceFileClipboardHtml(clipboard.readHTML());
+  if (transfer) {
+    const rejected = { success: true, data: { references: [], rejected: true } };
+    if (transfer.workspaceId !== workspaceId) return rejected;
+    const root = await getWorkspacePathById(workspaceId);
+    if (!ownsWorkspace()) return { success: false };
+    if (!root) return rejected;
+    const read = await Promise.all(transfer.paths.slice(0, limit).map(async path => {
+      const result = await readAgentReference(root, path);
+      return result.success && result.data ? { kind: 'file' as const, path, ...result.data } : undefined;
+    }));
+    if (!ownsWorkspace()) return { success: false };
+    const references = read.filter(value => value !== undefined);
+    return { success: true, data: { references, rejected: references.length < transfer.paths.length } };
+  }
+  const copied = await fileSystemService.readClipboardFilePaths();
+  if (!ownsWorkspace()) return { success: false };
+  const paths = copied.success ? copied.data ?? [] : [];
+  const read = await Promise.all(paths.slice(0, limit).map(readClipboardAgentAttachment));
+  if (!ownsWorkspace()) return { success: false };
+  const references = read.filter(value => value !== undefined);
+  return { success: true, data: { references, rejected: references.length < paths.length } };
+});
 
 ipcMain.handle('fs:listDir', async (_, workspaceId: string, dirRelativePath: string) => {
   const workspacePath = await getWorkspacePathById(workspaceId);

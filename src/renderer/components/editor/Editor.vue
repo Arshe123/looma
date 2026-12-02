@@ -3,7 +3,8 @@ import { externalDocumentKey } from './documentSession'
 import { inject, ref, onMounted, onUnmounted, onActivated, onDeactivated, watch } from 'vue';
 import { EditorView, basicSetup } from 'codemirror';
 import { markdown } from '@codemirror/lang-markdown';
-import { codeFolding, indentUnit, syntaxTree } from '@codemirror/language';
+import { codeFolding, HighlightStyle, indentUnit, syntaxHighlighting, syntaxTree } from '@codemirror/language';
+import { tags } from '@lezer/highlight'
 import { dispatchEditorFocus, getEditorFocusLabel, type EditorFocusKind } from '@/shared/utils/editor-focus'
 import { EditorState, Compartment } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
@@ -24,6 +25,8 @@ import { formatMarkdownImage } from '@/shared/utils/tiptap-image-insertion'
 import { importImageBatch } from '@/shared/utils/image-import-batch'
 import EditorDropAlert from './EditorDropAlert.vue'
 import SourceSelectionQuoteMenu from './SourceSelectionQuoteMenu.vue'
+import { getSourceLanguage } from '../../stores/source-file-types'
+import '../shared/code-block-presentation.css'
 
 const props = withDefaults(defineProps<{
   initialContent: string;
@@ -97,7 +100,38 @@ const lineWrapCompartment = new Compartment()
 const customStyleCompartment = new Compartment()
 
 const getThemeExtension = () => [];
-const getLangExtension = () => props.mode === 'markdown' ? [markdown()] : [];
+const sourceLanguage = () => props.mode === 'plaintext' ? getSourceLanguage(props.filePath) : undefined;
+const sourceHighlight = syntaxHighlighting(HighlightStyle.define([
+  { tag: [tags.keyword, tags.standard(tags.variableName), tags.operator, tags.tagName], color: 'var(--looma-code-keyword)' },
+  { tag: [tags.string, tags.special(tags.string), tags.quote, tags.regexp], color: 'var(--looma-code-string)' },
+  { tag: [tags.labelName, tags.variableName, tags.definition(tags.variableName), tags.function(tags.variableName), tags.attributeName, tags.propertyName, tags.typeName, tags.className], color: 'var(--looma-code-title)' },
+  { tag: [tags.number, tags.atom, tags.bool, tags.null, tags.escape], color: 'var(--looma-code-number)' },
+  { tag: [tags.comment, tags.meta], color: 'var(--looma-code-comment)' },
+]))
+const markdownSupport = markdown()
+const getLangExtension = () => props.mode === 'markdown' ? markdownSupport : [];
+let languageRequest = 0
+const loadSourceLanguage = (view: EditorView) => {
+  const request = ++languageRequest
+  const language = sourceLanguage()
+  if (!language) return
+  const isCurrent = () => editor === view && request === languageRequest
+  void language.load().then(support => {
+    if (isCurrent()) view.dispatch({ effects: langCompartment.reconfigure([support, sourceHighlight]) })
+  }).catch(error => {
+    // Editing and saving remain available if a language chunk fails to load.
+    if (isCurrent()) console.warn('无法加载语法高亮', language.name, error)
+  })
+}
+const normalizeScriptContent = (content: string) => content.replace(/\r\n?/g, '\n')
+const getSaveContent = (state: EditorState) => {
+  const content = state.doc.toString()
+  if (!sourceLanguage()) return content
+  const original = props.initialContent
+  if (content === normalizeScriptContent(original)) return original
+  const separator = original.match(/\r\n|\r|\n/)?.[0] ?? '\n'
+  return separator === '\n' ? content : content.replace(/\n/g, separator)
+}
 const getLineWrapExtension = () => props.wordWrap ? [EditorView.lineWrapping] : [];
 const editorContentAttributes = EditorView.contentAttributes.of({
   spellcheck: 'false',
@@ -303,7 +337,7 @@ const createEditor = () => {
 
     if (update.docChanged) {
       if (applyingExternalUpdate) return;
-      const content = update.state.doc.toString();
+      const content = getSaveContent(update.state);
       emit('change', content);
       
       // Auto-save logic: after 1s of stopping input
@@ -322,17 +356,21 @@ const createEditor = () => {
         clearTimeout(saveTimeout);
         saveTimeout = null;
       }
-      const content = editor.state.doc.toString();
+      const content = getSaveContent(editor.state);
       emit('save', content);
     },
     dragover: (event) => {
       if (!event.dataTransfer?.types.includes('Files')) return false
       event.preventDefault()
-      event.dataTransfer.dropEffect = 'copy'
+      event.dataTransfer.dropEffect = sourceLanguage() ? 'none' : 'copy'
       return true
     },
     drop: (event, view) => {
       if (!event.dataTransfer?.types.includes('Files')) return false
+      if (sourceLanguage()) {
+        event.preventDefault()
+        return true
+      }
       const insertAt = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.selection.main.head
       void importDroppedImages(event, insertAt)
       return true
@@ -447,6 +485,7 @@ const applyEditorScrollState = (state: ScrollSyncState) => {
 
 onMounted(() => {
   createEditor();
+  if (editor) loadSourceLanguage(editor)
 });
 
 onUnmounted(() => {
@@ -455,6 +494,7 @@ onUnmounted(() => {
     editor.dom.removeEventListener('click', handleEditorFocusClick, true)
     editor.scrollDOM.removeEventListener('scroll', handleEditorScroll)
     editor.destroy();
+    editor = null
   }
   if (scrollSyncFrame !== null) cancelAnimationFrame(scrollSyncFrame)
   if (scrollApplyFrame !== null) cancelAnimationFrame(scrollApplyFrame)
@@ -466,7 +506,7 @@ watch(
   ([, nextContent]) => {
     if (!editor) return;
     const current = editor.state.doc.toString();
-    const changes = getExternalTextChange(current, nextContent);
+    const changes = getExternalTextChange(current, sourceLanguage() ? normalizeScriptContent(nextContent) : nextContent);
     if (!changes) return;
     if (saveTimeout) {
       clearTimeout(saveTimeout);
@@ -480,15 +520,20 @@ watch(
   },
 );
 
-// Reconfigure editor when mode, wrapping, sizing, or resolved tokens change.
+watch(() => [props.mode, props.filePath], () => {
+  if (!editor) return
+  editor.dispatch({ effects: langCompartment.reconfigure(getLangExtension()) })
+  loadSourceLanguage(editor)
+})
+
+// Reconfigure appearance without resetting the loaded language.
 watch(
-  () => [workspaceStore.resolvedTheme, props.mode, props.fontSize, props.wordWrap],
+  () => [workspaceStore.resolvedTheme, props.fontSize, props.wordWrap],
   () => {
     if (editor) {
       editor.dispatch({
         effects: [
           themeCompartment.reconfigure(getThemeExtension()),
-          langCompartment.reconfigure(getLangExtension()),
           lineWrapCompartment.reconfigure(getLineWrapExtension()),
           customStyleCompartment.reconfigure(getCustomStyleExtension())
         ]

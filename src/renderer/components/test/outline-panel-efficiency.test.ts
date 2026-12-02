@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import * as vue from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isWorkspaceMarkdownPath } from '../../stores/workspace-utils'
 
 const setup = () => {
   const store = vue.reactive({ activeTab: { kind: 'file', id: 'a', relativePath: 'a.md' }, activeFileContent: '# A', outlineExpandedHeadingIds: {}, setOutlineExpandedHeadingIds: vi.fn() })
@@ -12,13 +13,21 @@ const setup = () => {
   const source = readFileSync(new URL('../OutlinePanel.vue', import.meta.url), 'utf8').split('<script setup lang="ts">')[1].split('</script>')[0].replace(/import\.meta\.url/g, JSON.stringify(import.meta.url))
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const require = (id: string) => id === 'vue' ? { ...vue, onBeforeUnmount: vi.fn(), watch: (get: () => unknown, callback: (value: unknown) => void) => { watchers.push(() => callback(get())); callback(get()) } }
-    : id.includes('stores/workspace') ? { useWorkspaceStore: () => store } : id.includes('stores/externalDocuments') ? { useExternalDocumentsStore: () => external } : {}
+    : id === '../stores/workspace-utils' ? { isWorkspaceMarkdownPath }
+    : id === '../stores/workspace' ? { useWorkspaceStore: () => store } : id.includes('stores/externalDocuments') ? { useExternalDocumentsStore: () => external } : {}
   const api = new Function('require', 'exports', `${code}\nreturn { toggleHeading, visibleRows };`)(require, {})
   return { store, external, worker, api, watchers }
 }
 afterEach(() => { vi.unstubAllGlobals() })
 
 describe('outline panel expansion transport', () => {
+  it('builds an outline for extensionless Markdown files', () => {
+    const h = setup()
+    h.store.activeTab = { kind: 'file', id: 'readme', relativePath: 'docs.v1/README' }
+    h.store.activeFileContent = '# Readme'
+    h.watchers.forEach(fn => fn())
+    expect(h.worker.postMessage.mock.lastCall![0].content).toBe('# Readme')
+  })
   it('follows live external content and isolates expansion from workspace metadata and other documents', () => {
     const h = setup()
     const refresh = () => h.watchers.forEach(fn => fn())

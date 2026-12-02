@@ -53,6 +53,25 @@ describe('workspace startup hydration', () => {
     expect(store.selectedPaths).toEqual(['restored.md'])
   })
 
+  it.each([false, true])('redo reopens an extensionless restore only if isFile is %s', async (isFile) => {
+    const actual = vi.fn().mockResolvedValue({ success: true, data: isFile })
+    ;(window as any).electronAPI = {
+      fs: { restore: vi.fn().mockResolvedValue({ success: true }), isFile: actual, listDir: vi.fn().mockResolvedValue({ success: true, data: [] }) },
+      file: { readTextChunk: vi.fn().mockResolvedValue({ success: true, data: { content: '', done: true, nextOffset: 0, totalBytes: 0 } }) },
+      workspaceMeta: { set: vi.fn().mockResolvedValue({ success: true }) },
+    }
+    const store = useWorkspaceStore()
+    store.workspaces = [workspace]
+    store.activeWorkspaceId = workspace.id
+    store.redoStack = [{ type: 'restore', trashRelativePath: 'trash-item', restoreTo: 'restored' }]
+
+    await store.redo()
+
+    expect(store.selectedPaths).toEqual(['restored'])
+    expect(store.tabs.some(tab => tab.kind === 'file' && tab.relativePath === 'restored')).toBe(isFile)
+    expect(actual).toHaveBeenCalledWith(workspace.id, 'restored')
+  })
+
   it('restores the sidebar and active note without waiting for AI history', async () => {
     const pendingAi = deferred<any>()
     ;(window as any).electronAPI = {

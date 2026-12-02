@@ -8,13 +8,16 @@ const source = readFileSync(new URL('../Editor.vue', import.meta.url), 'utf8')
 function createSaveHarness() {
   const start = source.indexOf('  const updateListener = EditorView.updateListener.of(')
   const end = source.indexOf('  const state = EditorState.create(', start)
-  if (start < 0 || end < 0) throw new Error('Editor event callback setup not found')
-  const code = ts.transpile(source.slice(start, end), { target: ts.ScriptTarget.ES2022 })
+  const serializeStart = source.indexOf('const normalizeScriptContent =')
+  const serializeEnd = source.indexOf('const getLineWrapExtension =', serializeStart)
+  if ([start, end, serializeStart, serializeEnd].includes(-1)) throw new Error('Editor event callback setup not found')
+  const code = ts.transpile(source.slice(serializeStart, serializeEnd) + source.slice(start, end), { target: ts.ScriptTarget.ES2022 })
   const emit = vi.fn()
   const doc = { toString: () => 'initial' }
   const callbacks = new Function('EditorView', 'emit', 'editor', `
     let saveTimeout = null;
     const applyingExternalUpdate = false;
+    const sourceLanguage = () => null;
     ${code}
     return { updateListener, domEventHandlers, pendingTimer: () => saveTimeout };
   `)({

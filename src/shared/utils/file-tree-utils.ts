@@ -31,12 +31,24 @@ export const getEntryDisplayExt = (entry: NameEntry) => splitFileName(entry).ext
 
 export const getEntryDisplayName = (entry: NameEntry) => splitFileName(entry).name
 
-export const getRenameInputName = (entry: NameEntry) => getEntryDisplayName(entry)
+export const getRenameInputName = (entry: NameEntry) => {
+  const { name, ext } = splitFileName(entry)
+  return ext.toLowerCase() === '.md' ? name : entry.name
+}
 
-export const buildCreateMarkdownName = (name: string) => `${name.trim()}.md`
+const hasFileExtension = (name: string) => Boolean(splitFileName({ name, isDirectory: false }).ext)
+
+export const buildCreateMarkdownName = (name: string) => {
+  const trimmedName = name.trim()
+  return !trimmedName || hasFileExtension(trimmedName) ? trimmedName : `${trimmedName}.md`
+}
 
 export const buildRenameName = (entry: NameEntry, name: string) => {
   const trimmedName = name.trim()
-  if (entry.isDirectory) return trimmedName
-  return `${trimmedName}${getEntryDisplayExt(entry)}`
+  const { name: originalStem, ext } = splitFileName(entry)
+  if (entry.isDirectory || !trimmedName || trimmedName === entry.name) return trimmedName
+  if (ext.toLowerCase() !== '.md') return buildCreateMarkdownName(trimmedName)
+  // The hidden suffix must survive submitting an unchanged stem that contains dots.
+  if (trimmedName === originalStem) return entry.name
+  return hasFileExtension(trimmedName) ? trimmedName : `${trimmedName}${ext}`
 }

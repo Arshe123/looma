@@ -18,7 +18,7 @@ import { getMediaPreviewTabs, isMediaPath, resolveWorkspaceFilePath } from '@/sh
 import type { MarkdownOutlineItem } from '@/shared/types/MarkdownOutlineItem'
 import { FILE_TREE_CREATE_FILE_EVENT } from '@/shared/utils/file-tree-utils'
 import { isTextEditingTarget } from '@/shared/utils/editing-target'
-import { isEditableTextPath } from '@/renderer/stores/workspace-utils'
+import { isEditableTextPath, isWorkspaceMarkdownPath } from '@/renderer/stores/workspace-utils'
 import { createKeyedTemplateRefSetters } from '@/shared/utils/component-ref-utils'
 import { parseMarkdownOutline } from '@/shared/utils/markdown-outline'
 import {
@@ -38,13 +38,6 @@ let keyHandler: ((e: KeyboardEvent) => void) | null = null
 const saveTrigger = ref(0)
 const editorReloadNonce = ref(0)
 
-const getExt = (filePath: string) => {
-  const base = (filePath || '').split(/[\\/]/).pop() || ''
-  const idx = base.lastIndexOf('.')
-  if (idx === -1) return ''
-  return base.slice(idx).toLowerCase()
-}
-
 const createAsyncEditor = (loader: () => Promise<any>) => {
   return defineAsyncComponent({
     loader,
@@ -59,11 +52,8 @@ const createAsyncEditor = (loader: () => Promise<any>) => {
 }
 
 const MediaPreview = createAsyncEditor(() => import('./preview/MediaPreview.vue'))
-
-const editorByExt = {
-  '.md': createAsyncEditor(() => import('./editor/MarkdownEditor.vue')),
-  '.txt': createAsyncEditor(() => import('./editor/PlainTextEditor.vue')),
-} as const
+const PlainTextEditor = createAsyncEditor(() => import('./editor/PlainTextEditor.vue'))
+const MarkdownEditor = createAsyncEditor(() => import('./editor/MarkdownEditor.vue'))
 
 const activeTab = computed(() => workspaceStore.tabs.find((tab) => tab.id === workspaceStore.activeTabId) || null)
 const fileTabPaths = computed(() => workspaceStore.tabs
@@ -91,8 +81,11 @@ const openAgentReferenceSource = (reference: AgentReference) => {
 }
 const isActiveHelpTab = computed(() => activeTab.value?.kind === 'system' && activeTab.value.page === 'help')
 const isActiveFileTab = computed(() => activeTab.value?.kind === 'file')
-const activeExt = computed(() => getExt(activeTab.value?.kind === 'file' ? activeTab.value.relativePath : ''))
-const currentEditor = computed(() => (editorByExt as any)[activeExt.value] || null)
+const currentEditor = computed(() => {
+  const tab = activeTab.value
+  if (tab?.kind !== 'file' || !isEditableTextPath(tab.relativePath)) return null
+  return isWorkspaceMarkdownPath(tab.relativePath) ? MarkdownEditor : PlainTextEditor
+})
 const isActiveMedia = computed(() => isActiveFileTab.value && isMediaPath(workspaceStore.activeFilePath))
 const isSupportedFile = computed(() => isActiveMedia.value || Boolean(currentEditor.value))
 const mediaPreviewTabs = computed(() => getMediaPreviewTabs(fileTabPaths.value, workspaceStore.activeWorkspace?.path || ''))
@@ -103,7 +96,7 @@ const activeTextEditor = computed(() => {
   const workspacePath = workspaceStore.activeWorkspace?.path || ''
   const relativePath = activeTab.value.relativePath
   const state = workspaceStore.openedTextFileContents[relativePath]
-  const component = (editorByExt as any)[getExt(relativePath)] || null
+  const component = currentEditor.value
   const filePath = resolveWorkspaceFilePath(workspacePath, relativePath)
   if (!component || !filePath) return null
   return {
@@ -338,9 +331,14 @@ onUnmounted(() => {
           <p class="max-w-md text-sm opacity-80 mb-4">该文件格式暂时无法在编辑器中打开。</p>
         </div>
 
+        <div v-if="activeTextEditor?.state?.loadError && !isActiveMedia" class="flex h-full flex-col items-center justify-center p-12 text-center text-text-muted">
+          <h3 class="mb-2 text-xl font-medium text-text-main">无法打开文件</h3>
+          <p>{{ activeTextEditor.state.loadError }}</p>
+        </div>
+
         <KeepAlive :max="3">
           <component
-            v-if="activeTextEditor && !isActiveMedia"
+            v-if="activeTextEditor && !activeTextEditor.state?.loadError && !isActiveMedia"
             class="absolute inset-0 h-full w-full"
             :is="activeTextEditor.component"
             :key="`${activeTextEditor.binding.key}:${editorReloadNonce}`"

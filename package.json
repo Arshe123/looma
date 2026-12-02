@@ -33,7 +33,10 @@
   },
   "dependencies": {
     "@codemirror/lang-markdown": "^6.2.4",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/legacy-modes": "^6.5.5",
     "@codemirror/theme-one-dark": "^6.1.2",
+    "@replit/codemirror-lang-svelte": "^6.0.0",
     "@tiptap/extension-bubble-menu": "^3.22.5",
     "@tiptap/extension-code-block-lowlight": "^3.22.5",
     "@tiptap/extension-color": "^3.22.5",

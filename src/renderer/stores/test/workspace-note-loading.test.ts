@@ -16,6 +16,40 @@ describe('workspace large note loading', () => {
     ;(globalThis as any).window = globalThis.window || globalThis
   })
 
+  it.each(['build.sh', 'build.BAT', 'app.PY', 'main.go', 'widget.tsx', 'Program.cs', 'config.toml', 'view.vue'])('loads %s as editable source text', async (relativePath) => {
+    const content = 'echo hello\r\n'
+    const readMarkdown = vi.fn().mockResolvedValue({ success: true, data: content })
+    const readTextChunk = vi.fn()
+    ;(window as any).electronAPI = { file: { readMarkdown, readTextChunk } }
+    const store = useWorkspaceStore()
+    store.workspaces = [workspace]
+    store.activeWorkspaceId = workspace.id
+
+    await store.loadTextFileContent(relativePath)
+
+    expect(readMarkdown).toHaveBeenCalledWith(`E:\\notes\\${relativePath}`)
+    expect(readTextChunk).not.toHaveBeenCalled()
+    expect(store.openedTextFileContents[relativePath]).toMatchObject({ content, loadedContent: content, isPartial: false })
+  })
+
+  it('uses Markdown loading for an extensionless file in a dotted directory', async () => {
+    const content = '# 草稿\n'
+    const totalBytes = Buffer.byteLength(content)
+    const readTextChunk = vi.fn().mockResolvedValue({
+      success: true,
+      data: { content, offset: 0, nextOffset: totalBytes, totalBytes, done: true },
+    })
+    ;(window as any).electronAPI = { file: { readTextChunk } }
+    const store = useWorkspaceStore()
+    store.workspaces = [workspace]
+    store.activeWorkspaceId = workspace.id
+
+    await store.loadTextFileContent('notes.v1/草稿')
+
+    expect(readTextChunk).toHaveBeenCalledWith('E:\\notes\\notes.v1\\草稿', 0, 256 * 1024)
+    expect(store.openedTextFileContents['notes.v1/草稿']).toMatchObject({ content, loadedContent: content, isPartial: false })
+  })
+
   it('keeps a partial note clean and completes it from returned byte offsets', async () => {
     const readTextChunk = vi.fn()
       .mockResolvedValueOnce({

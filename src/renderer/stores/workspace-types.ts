@@ -40,6 +40,7 @@ export interface OpenTextFileState {
   loadedContent: string
   isSaving: boolean
   saveError: string
+  loadError?: string
   isPartial?: boolean
   isLoading?: boolean
   isLoadingMore?: boolean

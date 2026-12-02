@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, 
 import { SIDEBAR_PANEL_IDS, SIDEBAR_SIDES, type SidebarPanelId, type SidebarSide } from '@/shared/types/sidebar-layout'
 import { useExternalDocumentsStore } from '@/renderer/stores/externalDocuments'
 import { useWorkspaceStore } from '@/renderer/stores/workspace'
+import { isWorkspaceMarkdownPath } from '@/renderer/stores/workspace-utils'
 import { AUXILIARY_WIDTH_STORAGE_KEY, parseAuxiliaryWidth } from '@/renderer/utils/auxiliary-layout'
 import { MIN_MAIN_CONTENT_WIDTH, MIN_SIDEBAR_PANEL_WIDTH, parseStoredSidebarWidth, SIDEBAR_TOOLBAR_WIDTH, SIDEBAR_WIDTH_STORAGE_KEY } from '@/renderer/utils/sidebar-layout'
 import AiAssistant from './ai/AiAssistant.vue'
@@ -34,7 +35,7 @@ const preferred = ref({
 const outlineAvailable = computed(() => {
   if (externalDocuments.activeId) return true
   const tab = store.activeTab
-  return (tab?.kind === 'file' && tab.relativePath.toLowerCase().endsWith('.md'))
+  return (tab?.kind === 'file' && isWorkspaceMarkdownPath(tab.relativePath))
     || (tab?.kind === 'system' && tab.page === 'help')
 })
 function visible(side: SidebarSide): SidebarPanelId | null {

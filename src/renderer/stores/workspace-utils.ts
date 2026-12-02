@@ -1,5 +1,6 @@
-export const SUPPORTED_FILE_EXTS = new Set(['md', 'txt', 'ico', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'mp4', 'webm', 'ogg'])
-export const EDITABLE_TEXT_EXTS = new Set(['md', 'txt'])
+import { getSourceLanguage } from './source-file-types'
+
+const MEDIA_EXTS = new Set(['ico', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'mp4', 'webm', 'ogg'])
 
 export const normalizeDir = (p: string) => {
   const x = (p || '').trim().split('\\').join('/').replace(/^\/+/, '').replace(/\/+$/, '')
@@ -8,16 +9,28 @@ export const normalizeDir = (p: string) => {
   return x
 }
 
-export const fileExt = (p: string) => p.split('.').pop()?.toLowerCase() || ''
+export const fileExt = (p: string) => {
+  const name = p.split(/[\\/]/).pop() || ''
+  const dot = name.lastIndexOf('.')
+  return dot < 0 ? '' : name.slice(dot + 1).toLowerCase()
+}
+
+// Workspace files without a suffix use the Markdown editor, not a fabricated disk path.
+export const workspaceFileType = (p: string) => {
+  const name = p.split(/[\\/]/).pop() || ''
+  if (!name || name === '.' || name === '..') return ''
+  return name.includes('.') ? fileExt(name) : 'md'
+}
+
+export const isWorkspaceMarkdownPath = (p: string) => workspaceFileType(p) === 'md' && !getSourceLanguage(p)
 
 export const isSupportedPath = (p: string) => {
-  if (!p) return false
-  return SUPPORTED_FILE_EXTS.has(fileExt(p))
+  return isEditableTextPath(p) || MEDIA_EXTS.has(workspaceFileType(p))
 }
 
 export const isEditableTextPath = (p: string) => {
-  if (!p) return false
-  return EDITABLE_TEXT_EXTS.has(fileExt(p))
+  const type = workspaceFileType(p)
+  return type === 'md' || type === 'txt' || Boolean(getSourceLanguage(p))
 }
 
 export const isSameOrChildPath = (target: string, candidate: string) => candidate === target || candidate.startsWith(`${target}/`)

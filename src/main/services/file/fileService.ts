@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import { randomUUID } from 'crypto';
+import { TextDecoder } from 'node:util';
 import type { Result } from '../../../shared/types/Result';
 import { withFileWriteLock } from './fileWriteLock';
 
@@ -17,6 +18,20 @@ export interface WriteMarkdownOptions {
 }
 
 const MAX_TEXT_CHUNK_BYTES = 1024 * 1024;
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const unsupportedText = {
+  success: false,
+  errorCode: 'UNSUPPORTED_TEXT_ENCODING',
+  error: '此文件不是受支持的 UTF-8 文本。为保护原文件，已阻止编辑和保存。',
+} as const;
+const decodeText = (bytes: Buffer): string | undefined => {
+  if (bytes.includes(0)) return undefined;
+  try {
+    return utf8Decoder.decode(bytes);
+  } catch {
+    return undefined;
+  }
+};
 const SUPPORTED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
 const writeFileAtomically = async (filePath: string, content: string) => {
   const directory = path.dirname(filePath);
@@ -54,7 +69,8 @@ const getCompleteUtf8Length = (buffer: Buffer, requestedLength: number, reachedE
 export const fileService = {
   async readMarkdown(filePath: string): Promise<Result<string>> {
     try {
-      const content = await fs.readFile(filePath, 'utf-8');
+      const content = decodeText(await fs.readFile(filePath));
+      if (content === undefined) return unsupportedText;
       return { success: true, data: content };
     } catch (error: any) {
       return { success: false, error: `Failed to read file: ${error.message}` };
@@ -79,11 +95,13 @@ export const fileService = {
       const reachedEnd = start + requestedBytes >= stats.size;
       const completeLength = getCompleteUtf8Length(buffer, requestedBytes, reachedEnd);
       const nextOffset = start + completeLength;
+      const content = decodeText(buffer.subarray(0, completeLength));
+      if (content === undefined) return unsupportedText;
 
       return {
         success: true,
         data: {
-          content: buffer.subarray(0, completeLength).toString('utf8'),
+          content,
           offset: start,
           nextOffset,
           totalBytes: stats.size,
@@ -192,7 +210,8 @@ export const fileService = {
   ): Promise<Result<void>> {
     return withFileWriteLock(filePath, async () => {
       try {
-        const current = await fs.readFile(filePath, 'utf-8');
+        const current = decodeText(await fs.readFile(filePath));
+        if (current === undefined || content.includes('\0')) return unsupportedText;
         if (expectedContent !== undefined) {
           if (current !== expectedContent) {
             return {

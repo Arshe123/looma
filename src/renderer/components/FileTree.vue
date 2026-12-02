@@ -9,7 +9,6 @@ import {
   FILE_TREE_CREATE_FILE_EVENT,
   FILE_TREE_REVEAL_ACTIVE_FILE_EVENT,
   INLINE_MARKDOWN_FILENAME,
-  buildCreateMarkdownName,
   buildRenameName,
   getCreateTargetDir,
   getEntryDisplayExt,
@@ -364,7 +363,7 @@ const submitInlineEdit = async () => {
     if (nextName === entry.name) return
     await workspaceStore.renameEntry(edit.targetPath, nextName)
   } else if (edit.mode === 'create-file') {
-    await workspaceStore.createMarkdown(buildCreateMarkdownName(value), edit.parentDir)
+    await workspaceStore.createMarkdown(value, edit.parentDir)
   } else {
     await workspaceStore.createFolder(value, edit.parentDir)
   }
@@ -961,7 +960,7 @@ onUnmounted(() => {
               {{ getEntryDisplayName(row.entry) }}
             </div>
             <div
-              v-if="getEntryDisplayExt(row.entry) && getEntryDisplayExt(row.entry) !== '.md'"
+              v-if="getEntryDisplayExt(row.entry) && getEntryDisplayExt(row.entry).toLowerCase() !== '.md'"
               class="shrink-0 rounded-md bg-panel-soft px-1.5 py-0.5 text-[11px] leading-4 text-text-muted select-none"
             >
               {{ getEntryDisplayExt(row.entry) }}

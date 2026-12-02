@@ -11,6 +11,7 @@ import {
   isMissingDirectoryResult,
   isSameOrChildPath,
   isSupportedPath,
+  isWorkspaceMarkdownPath,
   normalizeDir,
   pathBase,
   pathDir,
@@ -49,6 +50,7 @@ import type { AgentDiffViewState, AiAssistantConversation, AiAssistantMessage, A
 import { getAiAssistantConversationTitle, normalizeAiAssistantSourcePath, sortAiAssistantConversations } from './workspace-ai-utils'
 import { LARGE_NOTE_BYTES, NOTE_INITIAL_CHUNK_BYTES, NOTE_NEXT_CHUNK_BYTES } from '@/shared/utils/markdown-chunks'
 import { normalizeMarkdownNoteLinks } from '@/shared/utils/markdown-note-links'
+import { buildCreateMarkdownName } from '@/shared/utils/file-tree-utils'
 import { normalizeAgentReferences, type AgentReference } from '@/shared/utils/agent-references'
 import type { Result } from '@/shared/types/Result'
 export type { AgentDiffViewState, AiAssistantConversation, AiAssistantMessage, AiAssistantMessageAction, AiAssistantMessageRole, AiAssistantState, AiAssistantTimelineOutput, AiAssistantTimelineOutputType, AiAssistantTimelineStep, AiAssistantTimelineStepStatus, EditorSession, FileWorkspaceTab, FsEntry, OpenTextFileState, ResolvedThemeName, SettingsSectionId, SidebarPanelId, SidebarPanelState, SystemPageId, SystemWorkspaceTab, ThemeName, UndoAction, Workspace, WorkspaceMeta, WorkspaceTab } from './workspace-types'
@@ -1595,10 +1597,15 @@ export const useWorkspaceStore = defineStore('workspace', {
       }
 
       if (options.reopenRestored && effects.restoredPaths?.length) {
-        const restoredFile = effects.restoredPaths.find(isSupportedPath)
-        if (restoredFile) {
-          this.setActiveFileRelative(restoredFile)
+        const workspaceId = this.activeWorkspaceId
+        for (const restoredPath of effects.restoredPaths) {
+          if (!workspaceId || !isSupportedPath(restoredPath)) continue
+          const entry = await window.electronAPI.fs.isFile(workspaceId, restoredPath)
+          if (workspaceId !== this.activeWorkspaceId) break
+          if (!entry.success || !entry.data) continue
+          this.setActiveFileRelative(restoredPath)
           shouldSaveMeta = true
+          break
         }
       }
 
@@ -2432,12 +2439,13 @@ export const useWorkspaceStore = defineStore('workspace', {
         useChunkedPreview: false,
       }
 
-      if (!absPath.toLowerCase().endsWith('.md')) {
+      if (!isWorkspaceMarkdownPath(absPath)) {
         const r = await window.electronAPI.file.readMarkdown(absPath)
         if (!workspaceId || this.activeWorkspaceId !== workspaceId || this.resolveAbsolutePath(rel) !== absPath) return { success: true as const }
         if (this.openedTextFileContents[rel]?.loadRequestId !== loadRequestId) return { success: true as const }
         if (!r.success || r.data === undefined) {
-          Object.assign(this.openedTextFileContents[rel], { isLoading: false, isPartial: false, saveError: r.error || 'Failed to load file' })
+          const error = r.error || '无法读取文件。'
+          Object.assign(this.openedTextFileContents[rel], { isLoading: false, isPartial: false, saveError: error, loadError: error })
           this.setError(r.error || 'Failed to load file')
           return r
         }
@@ -2469,6 +2477,7 @@ export const useWorkspaceStore = defineStore('workspace', {
           failedState.isLoading = false
           failedState.isPartial = false
           failedState.saveError = r.error || 'Failed to load file'
+          failedState.loadError = failedState.saveError
         }
         return r
       }
@@ -2609,7 +2618,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         nextOffset: totalBytes,
         totalBytes,
         loadRequestId: refreshRequestId,
-        useChunkedPreview: absPath.toLowerCase().endsWith('.md') && totalBytes >= LARGE_NOTE_BYTES,
+        useChunkedPreview: isWorkspaceMarkdownPath(absPath) && totalBytes >= LARGE_NOTE_BYTES,
         hasPendingEditorChanges: false,
       }
 
@@ -2705,7 +2714,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       const rawNext = wasPartial
         ? completeState?.content ?? ''
         : content ?? completeState?.content ?? (rel === this.activeFileRelativePath ? this.activeFileContent : '')
-      const next = absPath.toLowerCase().endsWith('.md') ? normalizeMarkdownNoteLinks(rawNext) : rawNext
+      const next = isWorkspaceMarkdownPath(absPath) ? normalizeMarkdownNoteLinks(rawNext) : rawNext
       let expectedContent = completeState?.loadedContent
       if (completeState?.recoveryConflict) {
         const disk = await window.electronAPI.file.readMarkdown(absPath)
@@ -2827,11 +2836,8 @@ export const useWorkspaceStore = defineStore('workspace', {
     async createMarkdown(title?: string, dirRelativePath?: string) {
       const ws = this.activeWorkspaceId
       if (!ws) return
-      let name = ((title ?? (await this.requestTextInput('新建 Markdown 文件', 'Untitled'))) ?? '').trim()
+      const name = buildCreateMarkdownName((title ?? (await this.requestTextInput('新建文件', 'Untitled'))) ?? '')
       if (!name) return
-      if (!name.includes('.')) {
-        name += '.md'
-      }
       const currentDir = this.getCurrentDir()
       const targetDir = normalizeDir(dirRelativePath ?? currentDir) || '.'
       this.setBusy(true, '创建中...')

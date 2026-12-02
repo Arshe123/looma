@@ -3,6 +3,7 @@ import { ChevronRight } from 'lucide-vue-next'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useWorkspaceStore } from '../stores/workspace'
 import { useExternalDocumentsStore } from '../stores/externalDocuments'
+import { isWorkspaceMarkdownPath } from '../stores/workspace-utils'
 import type { MarkdownOutlineItem } from '@/shared/types/MarkdownOutlineItem'
 import type { OutlineFlatRow } from '@/shared/utils/outline-tree'
 import helpMarkdown from './help/help.md?raw'
@@ -34,7 +35,7 @@ const outlineSource = computed(() => {
   if (tab?.kind === 'system' && tab.page === 'help') {
     return { key: tab.id, content: helpMarkdown, available: true }
   }
-  if (tab?.kind === 'file' && tab.relativePath.toLowerCase().endsWith('.md')) {
+  if (tab?.kind === 'file' && isWorkspaceMarkdownPath(tab.relativePath)) {
     return { key: tab.id, content: workspaceStore.activeFileContent, available: true }
   }
   return { key: tab?.id || '', content: '', available: false }

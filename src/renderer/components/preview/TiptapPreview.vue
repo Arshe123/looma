@@ -1374,6 +1374,11 @@ defineExpose({
   white-space: inherit;
 }
 
+/* The resize handle becomes the cell's last child on hover. */
+.tiptap.markdown-body table td > p {
+  margin-bottom: 0;
+}
+
 .tiptap table .selectedCell::after {
   content: "";
   position: absolute;

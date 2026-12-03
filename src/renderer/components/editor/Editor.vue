@@ -6,7 +6,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { codeFolding, HighlightStyle, indentUnit, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { tags } from '@lezer/highlight'
 import { dispatchEditorFocus, getEditorFocusLabel, type EditorFocusKind } from '@/shared/utils/editor-focus'
-import { EditorState, Compartment } from '@codemirror/state';
+import { EditorState, Compartment, Transaction } from '@codemirror/state';
 import { keymap } from '@codemirror/view';
 import { indentWithTab } from '@codemirror/commands';
 import { EDITOR_INDENT } from '@/shared/utils/tiptap-indentation';
@@ -26,6 +26,7 @@ import { importImageBatch } from '@/shared/utils/image-import-batch'
 import EditorDropAlert from './EditorDropAlert.vue'
 import SourceSelectionQuoteMenu from './SourceSelectionQuoteMenu.vue'
 import { getSourceLanguage } from '../../stores/source-file-types'
+import type { MarkdownEdit } from './markdownHistory'
 import '../shared/code-block-presentation.css'
 
 const props = withDefaults(defineProps<{
@@ -36,6 +37,7 @@ const props = withDefaults(defineProps<{
   mode?: 'markdown' | 'plaintext';
   fontSize?: number;
   wordWrap?: boolean;
+  sharedHistory?: boolean;
 }>(), {
   mode: 'markdown',
   fontSize: 14,
@@ -43,7 +45,7 @@ const props = withDefaults(defineProps<{
 });
 
 const emit = defineEmits<{
-  (e: 'change', value: string): void
+  (e: 'change', value: string, edit?: MarkdownEdit): void
   (e: 'save', value: string): void
   (e: 'scroll-sync', value: ScrollSyncState): void
 }>();
@@ -338,7 +340,11 @@ const createEditor = () => {
     if (update.docChanged) {
       if (applyingExternalUpdate) return;
       const content = getSaveContent(update.state);
-      emit('change', content);
+      const transaction = props.sharedHistory ? update.transactions.find(item => item.docChanged) : undefined;
+      emit('change', content, transaction && {
+        userEvent: transaction.annotation(Transaction.userEvent),
+        time: transaction.annotation(Transaction.time),
+      });
       
       // Auto-save logic: after 1s of stopping input
       if (saveTimeout) clearTimeout(saveTimeout);
@@ -381,6 +387,9 @@ const createEditor = () => {
     doc: props.initialContent,
     extensions: [
       basicSetup,
+      props.sharedHistory ? EditorState.transactionExtender.of(() => ({
+        annotations: Transaction.addToHistory.of(false),
+      })) : [],
       EditorView.scrollMargins.of((view) => ({
         bottom: getWritingBottomMargin(view.scrollDOM, view.contentDOM),
       })),

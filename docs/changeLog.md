@@ -5,6 +5,7 @@
 - 工作空间文件树可直接打开和编辑源码，并自动启用语法高亮。支持 Python、JavaScript、TypeScript、C/C++、C#、Java、Go、Rust、Shell、PowerShell 和 Windows 批处理等语言，也支持 Vue、Svelte、JSON、YAML、TOML 等格式。`Dockerfile`、`Gemfile`、`CMakeLists.txt` 等常用文件名也能识别。源码只编辑，不会执行。
 - 新建文件时，输入 `deploy.sh` 或 `config.json` 会按原名创建；没写后缀时才补 `.md`。
 - 重命名时，Markdown 文件隐藏 `.md`，其他文件显示完整名称。输入新后缀会替换原后缀；例如把 `草稿.sh` 改为 `草稿`，会保存为 `草稿.md`。
+- 同一篇 Markdown 笔记的富文本、源码和分栏共用撤销与重做历史。例如在富文本中加粗后，切到源码仍可按 `Ctrl/Cmd + Z` 撤销。按 `Ctrl/Cmd + Shift + Z` 重做，Windows/Linux 也可用 `Ctrl + Y`。
 
 ### 修复
 

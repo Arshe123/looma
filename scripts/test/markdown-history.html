@@ -1,0 +1,38 @@
+<!doctype html><html><body style="margin:0"><div id="app" style="height:600px"></div><script type="module">
+import { createApp, h, ref } from 'vue'
+import { createPinia } from 'pinia'
+import { EditorView } from '@codemirror/view'
+import MarkdownEditor from '/src/renderer/components/editor/MarkdownEditor.vue'
+import '/src/renderer/styles/style.css'
+
+window.electronAPI = { platform: navigator.platform.includes('Mac') ? 'darwin' : 'win32' }
+const content = ref('# 标题\n\n正文')
+const saves = []
+const source = () => { const dom = document.querySelector('.cm-editor'); return dom && EditorView.findFromDOM(dom) }
+const rich = () => document.querySelector('.tiptap')?.editor
+createApp({ setup: () => () => h(MarkdownEditor, {
+  content: content.value, filePath: '', relativeFilePath: '', saveTrigger: 0,
+  isPartial: false, isLoading: false, isLoadingMore: false, totalBytes: 0, useChunkedPreview: false,
+  'onUpdate:content': value => { content.value = value }, onSave: value => { saves.push(value) },
+}) }).use(createPinia()).mount('#app')
+window.fixture = {
+  mode: title => {
+    const button = document.querySelector(`[title="${title}"]`)
+    button.focus()
+    button.click()
+  },
+  snapshot: () => ({ content: content.value, source: source()?.state.doc.toString(), rich: rich()?.getMarkdown(), saves }),
+  replace: value => { content.value = value },
+  focus(side) {
+    if (side === 'source') {
+      const view = source()
+      view.dispatch({ selection: { anchor: view.state.doc.length } })
+      view.focus()
+    } else {
+      rich().commands.setTextSelection(rich().state.doc.content.size - 1)
+      rich().view.focus()
+    }
+  },
+  selectBody: () => rich().commands.setTextSelection({ from: 5, to: 7 }),
+}
+</script></body></html>

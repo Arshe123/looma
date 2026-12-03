@@ -17,6 +17,7 @@ function createSaveHarness() {
   const callbacks = new Function('EditorView', 'emit', 'editor', `
     let saveTimeout = null;
     const applyingExternalUpdate = false;
+    const props = { sharedHistory: false };
     const sourceLanguage = () => null;
     ${code}
     return { updateListener, domEventHandlers, pendingTimer: () => saveTimeout };

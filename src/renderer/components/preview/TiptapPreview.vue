@@ -8,6 +8,7 @@ import { inject, shallowRef, watch, onMounted, onBeforeUnmount, onActivated, onD
 import { dispatchEditorFocus, getRenderedEditorFocus } from '@/shared/utils/editor-focus'
 import { findChildren } from '@tiptap/core'
 import { NodeSelection, TextSelection } from '@tiptap/pm/state'
+import { undoDepth } from '@tiptap/pm/history'
 import { Editor, EditorContent, VueNodeViewRenderer } from '@tiptap/vue-3'
 import StarterKit from '@tiptap/starter-kit'
 import { CodeBlock } from '@tiptap/extension-code-block'
@@ -80,6 +81,7 @@ import {
 import { LineNumbers } from '@/shared/utils/tiptap-line-numbers'
 import { NoteTitle, NOTE_TITLE_KEY } from '@/shared/utils/tiptap-note-title'
 import type { NoteTitleRelations } from '@/shared/utils/note-title-relations'
+import type { MarkdownEdit } from '../editor/markdownHistory'
 import { LinkIcons } from '@/shared/utils/tiptap-link-icons'
 import { InlineMarkdown, getInlineMarkdownLinkAtPosition, isInlineMarkdownCodeAtPosition } from '@/shared/utils/tiptap-inline-markdown'
 import { getNoteRefClickIntent } from '@/shared/utils/note-ref-interaction'
@@ -96,6 +98,7 @@ const props = defineProps<{
   workspaceId?: string | null
   showLineNumbers: boolean
   noteRelations?: NoteTitleRelations
+  sharedHistory?: boolean
 }>()
 
 const workspaceStore = useWorkspaceStore()
@@ -103,14 +106,15 @@ const settingsStore = useSettingsStore()
 const isExternalDocument = inject(externalDocumentKey, false)
 
 const emit = defineEmits<{
-  (e: 'update:content', value: string): void
+  (e: 'update:content', value: string, edit?: MarkdownEdit): void
   (e: 'save', value: string): void
   (e: 'scroll-sync', value: ScrollSyncState): void
   (e: 'edit-pending'): void
 }>()
 
 let isUpdatingFromExternal = false
-let lastEmittedContent = ''
+let lastEmittedContent = props.content
+let pendingHistoryEdit: MarkdownEdit | undefined
 let isUnmounting = false
 let pendingMarkdownEmitTimer: number | null = null
 let autoSaveTimer: number | null = null
@@ -730,9 +734,11 @@ const emitCurrentMarkdown = () => {
 
   const markdown = markdownSerializationGate.flush(() => serializeMarkdownAst(currentEditor))
   if (markdown === undefined) return undefined
+  const edit = pendingHistoryEdit
+  pendingHistoryEdit = undefined
   if (markdown === lastEmittedContent) return markdown
   lastEmittedContent = markdown
-  emit('update:content', markdown)
+  emit('update:content', markdown, edit)
   return markdown
 }
 
@@ -942,6 +948,15 @@ onMounted(() => {
     },
   })
 
+  if (props.sharedHistory) editor.value.on('beforeTransaction', ({ editor, transaction, nextState }) => {
+    if (isUpdatingFromExternal || isUnmounting || nextState.doc.eq(editor.state.doc)) return
+    // Respect ProseMirror's typing/IME boundaries without serializing every
+    // keystroke. The enclosing editor owns undo/redo dispatch.
+    const startsGroup = undoDepth(nextState) !== undoDepth(editor.state)
+    if (startsGroup) emitCurrentMarkdown()
+    pendingHistoryEdit = { startsGroup: startsGroup || pendingHistoryEdit?.startsGroup, userEvent: 'input.type', time: transaction.time }
+  })
+
   previewContainerRef.value?.addEventListener(PREVIEW_IMAGE_SETTLED_EVENT, reanchorPendingHeading)
   previewContainerRef.value?.addEventListener('click', handleEditorFocusClick, true)
   previewContainerRef.value?.addEventListener('click', handleNoteRefClick, true)
@@ -997,6 +1012,7 @@ watch(
     clearPendingCodeHighlight()
     const { from, to } = editor.value.state.selection
     markdownSerializationGate.clear()
+    pendingHistoryEdit = undefined
     replaceExternalMarkdownContent(editor.value as any, prepareMarkdownForRichText(newContent))
     // This is now the editor's baseline too. Otherwise A → B → A from the
     // source pane is mistaken for an echo of the previously emitted A.
@@ -1036,6 +1052,7 @@ defineExpose({
     clearPendingAutoSave()
     return emitCurrentMarkdown()
   },
+  flushMarkdownForHistory: emitCurrentMarkdown,
 })
 
 

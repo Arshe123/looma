@@ -14,6 +14,7 @@ import { normalizeMarkdownNoteLinks } from '@/shared/utils/markdown-note-links'
 import type { ScrollSyncState } from '@/shared/types/ScrollSyncState'
 import { isPrimaryModifierPressed } from '@/shared/utils/platform-shortcuts'
 import { getNextRichTextZoom } from '@/shared/utils/rich-text-zoom'
+import { MarkdownHistory, type MarkdownEdit } from './markdownHistory'
 
 const Editor = defineAsyncComponent(() => import('./Editor.vue'))
 const TiptapPreview = defineAsyncComponent(() => import('../preview/TiptapPreview.vue'))
@@ -71,6 +72,57 @@ const isPreparingFullContent = ref(false)
 const isBackgroundLoading = ref(false)
 const fullContentError = ref('')
 const useChunkedEditor = computed(() => props.useChunkedPreview)
+const standardContent = ref(props.content)
+let standardHistory: MarkdownHistory | undefined
+const getStandardHistory = () => standardHistory ??= new MarkdownHistory(standardContent.value)
+let historySaveTimer: number | undefined
+const cancelHistorySave = () => {
+  if (historySaveTimer !== undefined) window.clearTimeout(historySaveTimer)
+  historySaveTimer = undefined
+}
+watch(() => props.content, content => {
+  if (useChunkedEditor.value || content === standardContent.value) return
+  cancelHistorySave()
+  standardHistory?.replaceExternal(content, content === normalizeMarkdownNoteLinks(standardContent.value))
+  standardContent.value = content
+})
+const recordMarkdownEdit = (pane: 'source' | 'rich', content: string, edit?: MarkdownEdit) => {
+  if (content === standardContent.value) return
+  cancelHistorySave()
+  getStandardHistory().record(content, pane, edit)
+  standardContent.value = content
+  emit('update:content', content, props.relativeFilePath)
+}
+const saveStandardContent = (content: string) => {
+  if (content !== standardContent.value) return
+  cancelHistorySave()
+  emit('save', content, props.relativeFilePath)
+}
+const replayMarkdownHistory = (event: KeyboardEvent | InputEvent, direction: 'undo' | 'redo') => {
+  if (useChunkedEditor.value || props.isPartial || props.isLoading || event.isComposing || !editorActive) return
+  if (!(event.target instanceof Element) || !event.target.matches('.cm-content, .tiptap, [data-editor-mode]')) return
+  event.preventDefault()
+  event.stopPropagation()
+  previewRef.value?.flushMarkdownForHistory()
+  const content = standardHistory?.replay(direction)
+  if (content === undefined) return
+  standardContent.value = content
+  emit('edit-pending', props.relativeFilePath)
+  emit('update:content', content, props.relativeFilePath)
+  cancelHistorySave()
+  historySaveTimer = window.setTimeout(() => saveStandardContent(content), 1000)
+}
+const handleHistoryKeyDown = (event: KeyboardEvent) => {
+  const platform = window.electronAPI.platform
+  if (event.altKey || !isPrimaryModifierPressed(event, platform)) return
+  const key = event.key.toLowerCase()
+  if (key === 'z') replayMarkdownHistory(event, event.shiftKey ? 'redo' : 'undo')
+  else if (key === 'y' && !event.shiftKey && platform !== 'darwin') replayMarkdownHistory(event, 'redo')
+}
+const handleHistoryBeforeInput = (event: InputEvent) => {
+  if (event.inputType === 'historyUndo') replayMarkdownHistory(event, 'undo')
+  else if (event.inputType === 'historyRedo') replayMarkdownHistory(event, 'redo')
+}
 // Both panes and all modes share one source document and undo history.
 const chunkDocument = shallowRef<ChunkedDocument | null>(null)
 const chunkRevision = ref(0)
@@ -426,6 +478,7 @@ onDeactivated(() => {
 
 onUnmounted(() => {
   editorActive = false
+  cancelHistorySave()
   activationGeneration++
   cancelBackgroundLoad()
   stopSplitResize()
@@ -445,9 +498,11 @@ watch(
       await nextTick()
     }
     const flushedContent = getEditablePreview()?.flushPendingMarkdownEmit?.() ?? getSourceChunkEditor()?.flushPendingMarkdownEmit?.()
+    cancelHistorySave()
     emit(
       'save',
-      flushedContent ?? (props.documentSession ? props.content : workspaceStore.openedTextFileContents[props.relativeFilePath]?.content) ?? props.content,
+      flushedContent ?? (!useChunkedEditor.value ? standardContent.value : undefined)
+        ?? (props.documentSession ? props.content : workspaceStore.openedTextFileContents[props.relativeFilePath]?.content) ?? props.content,
       props.relativeFilePath,
       true,
     )
@@ -498,7 +553,7 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="splitContainerRef" class="h-full w-full relative flex overflow-hidden" @click.capture="handleNoteRelations" @mousedown.capture="handleNoteRelations">
+  <div ref="splitContainerRef" class="h-full w-full relative flex overflow-hidden" @click.capture="handleNoteRelations" @mousedown.capture="handleNoteRelations" @keydown.capture="handleHistoryKeyDown" @beforeinput.capture="handleHistoryBeforeInput">
     <div
       v-if="viewMode !== 'preview' && !isPartial && !isLoading"
       class="overflow-hidden"
@@ -531,12 +586,13 @@ defineExpose({
       <Editor
         v-else
         ref="editorRef"
-        :initialContent="props.content"
+        :initialContent="standardContent"
+        shared-history
         :filePath="props.filePath"
         :relativeFilePath="props.relativeFilePath"
-        @change="(v) => emit('update:content', v, props.relativeFilePath)"
+        @change="(v, edit) => recordMarkdownEdit('source', v, edit)"
         :workspace-id="props.workspaceId"
-        @save="(v) => emit('save', v, props.relativeFilePath)"
+        @save="saveStandardContent"
         @scroll-sync="syncSplitScrollFromEditor"
       />
     </div>
@@ -592,13 +648,14 @@ defineExpose({
         v-else
         ref="previewRef"
         :note-relations="noteRelations"
-        :content="props.content"
+        :content="standardContent"
+        shared-history
         :filePath="props.filePath"
         :relativeFilePath="props.relativeFilePath"
         :show-line-numbers="settingsStore.showLineNumbers"
         :workspace-id="props.workspaceId"
-        @update:content="(v) => emit('update:content', v, props.relativeFilePath)"
-        @save="(v) => emit('save', v, props.relativeFilePath)"
+        @update:content="(v, edit) => recordMarkdownEdit('rich', v, edit)"
+        @save="saveStandardContent"
         @edit-pending="emit('edit-pending', props.relativeFilePath)"
         @scroll-sync="syncSplitScrollFromPreview"
       />
@@ -615,6 +672,7 @@ defineExpose({
     <div class="absolute bottom-6 right-6 flex items-center gap-1 bg-panel/90 backdrop-blur-xs p-1.5 rounded-xl border border-border-soft shadow-lg z-20">
       <button
         @click="setViewMode('editor')"
+        data-editor-mode
         :disabled="isPreparingFullContent"
         class="p-2 rounded-lg"
         :class="viewMode === 'editor' ? 'bg-accent-soft text-accent shadow-xs' : 'text-text-muted hover:text-text-main hover:bg-accent-soft'"
@@ -624,6 +682,7 @@ defineExpose({
       </button>
       <button
         @click="setViewMode('split')"
+        data-editor-mode
         :disabled="isPreparingFullContent"
         class="p-2 rounded-lg"
         :class="viewMode === 'split' ? 'bg-accent-soft text-accent shadow-xs' : 'text-text-muted hover:text-text-main hover:bg-accent-soft'"
@@ -633,6 +692,7 @@ defineExpose({
       </button>
       <button
         @click="setViewMode('preview')"
+        data-editor-mode
         class="p-2 rounded-lg"
         :class="viewMode === 'preview' ? 'bg-accent-soft text-accent shadow-xs' : 'text-text-muted hover:text-text-main hover:bg-accent-soft'"
         title="预览模式"

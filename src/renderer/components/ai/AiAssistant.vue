@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Bot, Clipboard, Copy, Database, History, Loader2, MessageSquare, Paperclip, Plus, Send, Settings, Sparkles, Square, X } from 'lucide-vue-next'
 import { useWorkspaceStore } from '@/renderer/stores/workspace'
 import { useSettingsStore } from '@/renderer/stores/settings'
@@ -25,6 +25,7 @@ import type { AgentFileReviewDisplayData } from './agentConversationDisplay'
 import type { AgentRagSourceDisplayItem } from './agentRagSources'
 import { formatMessageTime } from './messageTime'
 
+const NoteLinkPreview = defineAsyncComponent(() => import('../preview/NoteLinkPreview.vue'))
 const workspaceStore = useWorkspaceStore()
 const settingsStore = useSettingsStore()
 const aiAssistStore = useAiAssistantStore()
@@ -1035,6 +1036,12 @@ watch(() => settingsStore.isLoaded, backfillLegacyAiNames)
         <p v-if="referenceError" class="text-danger" role="alert">{{ referenceError }}</p>
       </div>
     </footer>
+
+    <NoteLinkPreview
+      v-if="messagesRef && hasWorkspace"
+      :key="JSON.stringify([workspaceStore.activeWorkspaceId, activeConversationId])"
+      :chat-scope="messagesRef"
+    />
 
     <div
       v-if="aiContextMenu.visible"

@@ -242,8 +242,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
   },
   fs: {
-    readAgentReference: (workspaceId: string, relativePath: string) =>
-      ipcRenderer.invoke('fs:readAgentReference', workspaceId, relativePath),
+    readAgentReference: (workspaceId: string, relativePath: string, purpose?: 'link-preview') =>
+      ipcRenderer.invoke('fs:readAgentReference', workspaceId, relativePath, purpose),
     copyWorkspaceFileReferences: (workspaceId: string, paths: string[]) =>
       ipcRenderer.invoke('fs:copyWorkspaceFileReferences', workspaceId, paths),
     readAgentClipboardReferences: (workspaceId: string, limit: number) =>

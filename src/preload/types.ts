@@ -437,7 +437,7 @@ interface ElectronAPI {
     };
   };
   fs: {
-    readAgentReference: (workspaceId: string, relativePath: string) => Promise<Result<{ text: string; preview: boolean }>>;
+    readAgentReference: (workspaceId: string, relativePath: string, purpose?: 'link-preview') => Promise<Result<{ text: string; preview: boolean }>>;
     copyWorkspaceFileReferences: (workspaceId: string, paths: string[]) => Promise<Result<void>>;
     readAgentClipboardReferences: (workspaceId: string, limit: number) => Promise<Result<{
       references: Extract<import('../shared/utils/agent-references').AgentReference, { kind: 'attachment' | 'file' }>[];

@@ -31,17 +31,44 @@ app.whenReady().then(async () => {
    win.webContents.setWindowOpenHandler(({url}) => { opened.push(url); return {action:'deny'} })
    await win.loadURL('http://127.0.0.1:5189/scripts/test/note-ref-navigation.html?chat')
    win.webContents.debugger.attach('1.3')
-   win.show()
-   await focusWindow()
+   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled',{enabled:true})
    await run('document.fonts.ready')
    const chatReady = 'document.querySelectorAll(".ai-markdown a").length === 5 && document.querySelector(".ai-markdown .looma-mermaid-preview img")?.naturalWidth > 0'
    for(let i=0;i<100 && !await run(chatReady);i++) await wait(100)
    assert.ok(await run(chatReady),'chat renders the Mermaid diagram and note links')
+   const linkPoint = index => run(`(()=>{const a=document.querySelectorAll('.ai-markdown a')[${index}];a.scrollIntoView({block:'nearest'});const r=a.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`)
    const click = async index => {
-    const point = await run(`(()=>{const r=document.querySelectorAll('.ai-markdown a')[${index}].getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`)
+    const point = await linkPoint(index)
     await mouse({type:'mouseDown',button:'left',clickCount:1,...point})
     await mouse({type:'mouseUp',button:'left',clickCount:1,...point})
    }
+   const hover = async index => {
+    await mouse({type:'mouseMove',x:2,y:2})
+    await wait(400)
+    const point = await linkPoint(index)
+    assert.equal(await run(`document.elementFromPoint(${point.x},${point.y})?.closest('.ai-markdown a') === document.querySelectorAll('.ai-markdown a')[${index}]`),true,'the chat link is under the pointer')
+    await mouse({type:'mouseMove',...point})
+    await wait(650)
+    return run(`([...document.querySelectorAll('.looma-note-preview')].map(el=>el.textContent))`)
+   }
+   for(let i=0;i<100 && !await run('!!document.querySelector(".tiptap")');i++) await wait(100)
+   assert.ok(await run('!!document.querySelector(".tiptap")'),'nested editor is mounted')
+   await run('reads.length=0')
+   let cards = await hover(0)
+   assert.equal(cards.length,1,'the nested editor and chat must not render overlapping cards')
+   assert.match(cards[0],/定位内容唯一标记/,'chat preview uses the workspace root even with a nested editor open')
+   assert.deepEqual(await run('reads'),[],'the editor chunk reader must not handle chat links')
+   assert.deepEqual(await run('previewReads'),[{workspaceId:'isolated',path:'targets/目标 笔记.md',purpose:'link-preview'}])
+   for(const index of [1,2,3]) assert.deepEqual(await hover(index),[],'invalid and web links never show a note preview')
+   assert.equal(await run('previewReads.length'),1)
+   await run(`store.closeTab(store.activeTabId)`)
+   for(let i=0;i<60 && await run('!!document.querySelector(".tiptap")');i++) await wait(100)
+   assert.ok(await run('!document.querySelector(".tiptap")'),'the editor is closed before hovering the plain-text reference')
+   cards = await hover(4)
+   assert.equal(cards.length,1,'chat hover works without an open editor')
+   assert.match(cards[0],/纯文本第 80 行/,'plain-text line range appears in the preview')
+   assert.deepEqual(await run('previewReads.at(-1)'),{workspaceId:'isolated',path:'targets/纯文本.txt',purpose:'link-preview'})
+   await mouse({type:'mouseMove',x:2,y:2});await wait(400)
    await click(1); await click(2); await click(3)
    assert.deepEqual(opened,['https://example.invalid/wiki?id=1#target'])
    assert.deepEqual(await run('checks'),[])
@@ -61,7 +88,35 @@ app.whenReady().then(async () => {
    for(let i=0;i<60 && !await run(atTextLine);i++) await wait(100)
    assert.equal(await run('store.activeFileRelativePath'),'targets/纯文本.txt')
    assert.ok(await run(atTextLine),'the first line of a .txt range must be visible near the top')
-   console.log('PASS chat workspace-root click, uncached note read, heading scroll, invalid links, unchanged external URL and Mermaid diagram')
+   assert.match((await hover(0))[0] || '',/定位内容唯一标记/)
+   await run(`(() => {
+    const links = document.querySelectorAll('.ai-markdown a'); const first = links[0]; const next = links[4];
+    first.dispatchEvent(new MouseEvent('mouseout',{bubbles:true,relatedTarget:next}));
+    next.dispatchEvent(new MouseEvent('mouseover',{bubbles:true,relatedTarget:first}));
+    first.remove();
+   })()`)
+   await wait(500)
+   assert.match(await run('document.querySelector(".looma-note-preview")?.textContent || ""'),/纯文本第 80 行/,'removing the old link must not cancel a newer hover')
+   // Reset the synthetic hover by replacing its anchor before resuming CDP pointer input.
+   await run(`window.originalReply = store.aiAssistant.conversations[0].messages[0].text; store.aiAssistant.conversations[0].messages[0].text = '更新后的回复没有链接'; void 0`)
+   assert.equal(await run('document.querySelectorAll(".looma-note-preview").length'),0)
+   for (const pending of [false,true]) {
+    await run(`store.aiAssistant.conversations[0].messages[0].text = originalReply; void 0`)
+    if (pending) await run(`const read = electronAPI.fs.readAgentReference; electronAPI.fs.readAgentReference = async (...args) => { const result = await read(...args); await new Promise(resolve => { window.finishPreviewRead = resolve }); return result }; void 0`)
+    const replyCards = await hover(0)
+    assert.match(replyCards[0] || '',pending ? /加载中/ : /定位内容唯一标记/)
+    await run(`store.aiAssistant.conversations[0].messages[0].text = '更新后的回复没有链接'; void 0`)
+    assert.equal(await run('document.querySelectorAll(".ai-markdown a").length'),0)
+    await mouse({type:'mouseMove',x:2,y:2})
+    await wait(400)
+    assert.equal(await run('document.querySelectorAll(".looma-note-preview").length'),0,'replacing the hovered link closes its preview')
+    if (pending) {
+     await run('window.finishPreviewRead()')
+     await wait(300)
+     assert.equal(await run('document.querySelectorAll(".looma-note-preview").length'),0,'a late read cannot restore the removed preview')
+    }
+   }
+   console.log('PASS chat workspace-root hover with and without an editor, scoped reads, heading/line navigation, invalid links, external URL and Mermaid diagram')
    win.webContents.debugger.detach();win.destroy();fs.rmSync(profile,{recursive:true,force:true});app.exit(0)
    return
   }

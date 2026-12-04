@@ -20,14 +20,14 @@ function isVisibleNotePath(relativePath: string): boolean {
   return extension === '.md' || extension === '.txt'
 }
 
-export async function readAgentReference(workspacePath: string, relativePath: string): Promise<Result<{ text: string; preview: boolean }>> {
+export async function readAgentReference(workspacePath: string, relativePath: string, purpose?: 'link-preview'): Promise<Result<{ text: string; preview: boolean }>> {
   if (!isVisibleNotePath(relativePath)) return unavailable
 
   try {
     const root = await fs.realpath(workspacePath)
     const target = await fs.realpath(path.join(root, relativePath))
     if (!isVisibleNotePath(path.relative(root, target))) return unavailable
-    return await readSnapshot(target)
+    return await readSnapshot(target, purpose === 'link-preview' ? 256 * 1024 : AGENT_REFERENCE_MAX_BYTES)
   } catch {
     return unavailable
   }
@@ -44,7 +44,7 @@ export async function readClipboardAgentAttachment(source: string): Promise<Extr
   } catch { /* Unreadable clipboard entries are skipped. */ }
 }
 
-async function readSnapshot(target: string): Promise<Result<{ text: string; preview: boolean }>> {
+async function readSnapshot(target: string, maxBytes = AGENT_REFERENCE_MAX_BYTES): Promise<Result<{ text: string; preview: boolean }>> {
   try {
     const expected = await fs.lstat(target, { bigint: true })
     if (!expected.isFile()) return unavailable
@@ -57,17 +57,17 @@ async function readSnapshot(target: string): Promise<Result<{ text: string; prev
           await fs.realpath(target) !== target) return unavailable
 
       // Read one extra byte to distinguish exact size from clipping, without relying on stat size.
-      const buffer = Buffer.alloc(AGENT_REFERENCE_MAX_BYTES + 1)
+      const buffer = Buffer.alloc(maxBytes + 1)
       let bytes = 0
       while (bytes < buffer.length) {
         const { bytesRead } = await file.read(buffer, bytes, buffer.length - bytes, bytes)
         if (bytesRead === 0) break
         bytes += bytesRead
       }
-      const preview = bytes > AGENT_REFERENCE_MAX_BYTES
+      const preview = bytes > maxBytes
       // Streaming decode leaves an incomplete trailing code point unflushed when clipped.
       const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-        .decode(buffer.subarray(0, Math.min(bytes, AGENT_REFERENCE_MAX_BYTES)), { stream: preview })
+        .decode(buffer.subarray(0, Math.min(bytes, maxBytes)), { stream: preview })
       return { success: true, data: { text, preview } }
     } finally {
       await file.close()

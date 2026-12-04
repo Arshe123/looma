@@ -5,16 +5,19 @@ import {
   OPEN_NOTE_REF_EVENT,
   dispatchOpenNoteRef,
   parseNoteLinkHref,
+  parseWorkspaceNoteLinkHref,
   isHeadingAnchorMatch,
   type NoteLinkAnchor,
+  type OpenNoteRefEventDetail,
 } from '@/shared/utils/note-link-ref'
 import { parseMarkdownOutline } from '@/shared/utils/markdown-outline'
 import { renderMarkdownWithLineData } from '@/shared/utils/markdown-renderer'
 import { shouldSuppressNoteRefPreview } from '@/shared/utils/note-ref-interaction'
 
 const props = defineProps<{
-  filePath: string
-  relativeFilePath: string
+  filePath?: string
+  relativeFilePath?: string
+  chatScope?: HTMLElement
 }>()
 
 const workspaceStore = useWorkspaceStore()
@@ -25,7 +28,7 @@ const title = ref('')
 const snippetHtml = ref('')
 const loading = ref(false)
 const unresolved = ref(false)
-const currentTarget = ref<{ relativePath: string; anchor?: NoteLinkAnchor } | null>(null)
+const currentTarget = ref<OpenNoteRefEventDetail | null>(null)
 const previewEl = ref<HTMLElement | null>(null)
 const previewBodyRef = ref<HTMLElement | null>(null)
 const previewGutterRef = ref<HTMLElement | null>(null)
@@ -40,6 +43,7 @@ let showTimer: number | null = null
 let hideTimer: number | null = null
 let fetchGeneration = 0
 let suppressedAnchor: HTMLAnchorElement | null = null
+let chatAnchorObserver: MutationObserver | undefined
 let active = true
 
 const getWorkspaceAbsPath = (relativePath: string) => {
@@ -50,7 +54,27 @@ const getWorkspaceAbsPath = (relativePath: string) => {
   return root + sep + relativePath.split('/').join(sep)
 }
 
-const fetchTargetContent = async (relativePath: string): Promise<string | null> => {
+const resolveTarget = (anchorEl: HTMLAnchorElement): OpenNoteRefEventDetail | null => {
+  if (anchorEl.closest('.looma-note-preview')) return null
+  const href = anchorEl.getAttribute('href') || ''
+  if (props.chatScope) {
+    const workspaceId = anchorEl.closest<HTMLElement>('[data-chat-workspace-id]')?.dataset.chatWorkspaceId
+    if (!props.chatScope.contains(anchorEl) || !anchorEl.closest('.ai-markdown') ||
+        !workspaceId || workspaceId !== workspaceStore.activeWorkspaceId) return null
+    const link = parseWorkspaceNoteLinkHref(href)
+    return link ? { ...link, workspaceId } : null
+  }
+  // Agent replies use workspace-root paths, never the active editor directory.
+  if (anchorEl.closest('[data-chat-content]')) return null
+  return parseNoteLinkHref(href, props.relativeFilePath || '')
+}
+
+const fetchTargetContent = async ({ relativePath, workspaceId }: OpenNoteRefEventDetail): Promise<string | null> => {
+  if (workspaceId) {
+    const result = await window.electronAPI.fs.readAgentReference(workspaceId, relativePath, 'link-preview')
+    return result.success && result.data ? result.data.text : null
+  }
+
   const cached = contentCache.get(relativePath)
   if (cached !== undefined) return cached
 
@@ -152,15 +176,17 @@ const scheduleGutterRender = () => {
   })
 }
 
-const applyPreview = async (relativePath: string, anchor?: NoteLinkAnchor) => {
+const applyPreview = async (target: OpenNoteRefEventDetail) => {
+  const { relativePath, anchor, workspaceId } = target
   const generation = ++fetchGeneration
   loading.value = true
   unresolved.value = false
   snippetHtml.value = ''
   title.value = relativePath.split('/').pop() || relativePath
 
-  const content = await fetchTargetContent(relativePath)
-  if (generation !== fetchGeneration || !visible.value) return
+  const content = await fetchTargetContent(target).catch(() => null)
+  if (generation !== fetchGeneration || !visible.value ||
+      (workspaceId && workspaceId !== workspaceStore.activeWorkspaceId)) return
   loading.value = false
 
   if (content === null) {
@@ -188,19 +214,27 @@ const onMouseOver = (event: MouseEvent) => {
   const anchorEl = target?.closest?.('a[href]') as HTMLAnchorElement | null
   if (!anchorEl) return
   if (anchorEl === suppressedAnchor) return
-  // 浮窗自身渲染出的链接不触发嵌套预览
-  if (anchorEl.closest('.looma-note-preview')) return
-  const ref = parseNoteLinkHref(anchorEl.getAttribute('href') || '', props.relativeFilePath)
+  const ref = resolveTarget(anchorEl)
   if (!ref) return
   if (showTimer) window.clearTimeout(showTimer)
   if (hideTimer) window.clearTimeout(hideTimer)
 
-  currentTarget.value = ref
   showTimer = window.setTimeout(() => {
     if (!anchorEl.isConnected) return
+    if (ref.workspaceId && ref.workspaceId !== workspaceStore.activeWorkspaceId) return
+    const chatScope = props.chatScope
+    if (chatScope) {
+      chatAnchorObserver?.disconnect()
+      // Streaming Markdown replaces anchors without necessarily firing mouseout.
+      chatAnchorObserver = new MutationObserver(() => {
+        if (!chatScope.contains(anchorEl)) dismissDisplayedPreview()
+      })
+      chatAnchorObserver.observe(chatScope, { childList: true, subtree: true })
+    }
+    currentTarget.value = ref
     visible.value = true
     position.value = { x: event.clientX + 14, y: event.clientY + 14 }
-    void applyPreview(ref.relativePath, ref.anchor)
+    void applyPreview(ref)
     void adjustPositionToViewport()
   }, SHOW_DELAY_MS)
 }
@@ -208,15 +242,19 @@ const onMouseOver = (event: MouseEvent) => {
 const onMouseOut = (event: MouseEvent) => {
   const target = event.target as HTMLElement | null
   const anchorEl = target?.closest?.('a[href]') as HTMLAnchorElement | null
-  if (!anchorEl) return
+  if (!active || !anchorEl) return
   if (anchorEl === suppressedAnchor) suppressedAnchor = null
-  const ref = parseNoteLinkHref(anchorEl.getAttribute('href') || '', props.relativeFilePath)
-  if (!ref) return
+  if (!resolveTarget(anchorEl)) return
   if (showTimer) window.clearTimeout(showTimer)
-  hideTimer = window.setTimeout(() => {
-    visible.value = false
-    fetchGeneration += 1
-  }, HIDE_DELAY_MS)
+  scheduleHide()
+}
+
+// Removing the displayed link must not cancel a newer hover's show timer.
+const dismissDisplayedPreview = () => {
+  chatAnchorObserver?.disconnect()
+  chatAnchorObserver = undefined
+  visible.value = false
+  fetchGeneration += 1
 }
 
 /** 立即关闭浮窗并清空所有挂起的定时器。 */
@@ -225,15 +263,13 @@ const closePreview = () => {
   if (hideTimer) window.clearTimeout(hideTimer)
   showTimer = null
   hideTimer = null
-  visible.value = false
-  fetchGeneration += 1
+  dismissDisplayedPreview()
 }
 
 const onContextMenu = (event: MouseEvent) => {
   const target = event.target as HTMLElement | null
   const anchorEl = target?.closest?.('a[href]') as HTMLAnchorElement | null
-  if (!anchorEl || anchorEl.closest('.looma-note-preview')) return
-  if (!parseNoteLinkHref(anchorEl.getAttribute('href') || '', props.relativeFilePath)) return
+  if (!active || !anchorEl || !resolveTarget(anchorEl)) return
   closePreview()
 }
 
@@ -241,8 +277,7 @@ const onPointerDown = (event: PointerEvent) => {
   if (!shouldSuppressNoteRefPreview(event)) return
   const target = event.target as HTMLElement | null
   const anchorEl = target?.closest?.('a[href]') as HTMLAnchorElement | null
-  if (!anchorEl || anchorEl.closest('.looma-note-preview')) return
-  if (!parseNoteLinkHref(anchorEl.getAttribute('href') || '', props.relativeFilePath)) return
+  if (!active || !anchorEl || !resolveTarget(anchorEl)) return
   suppressedAnchor = anchorEl
   closePreview()
 }
@@ -252,10 +287,8 @@ const cancelHide = () => {
 }
 
 const scheduleHide = () => {
-  hideTimer = window.setTimeout(() => {
-    visible.value = false
-    fetchGeneration += 1
-  }, HIDE_DELAY_MS)
+  cancelHide()
+  hideTimer = window.setTimeout(closePreview, HIDE_DELAY_MS)
 }
 
 const jumpToTarget = () => {
@@ -272,11 +305,14 @@ const handlePreviewContentClick = (event: MouseEvent) => {
   if (!anchorEl) return
   const href = anchorEl.getAttribute('href') || ''
 
-  const ref = parseNoteLinkHref(href, props.relativeFilePath)
+  const previewTarget = currentTarget.value
+  const workspaceId = previewTarget?.workspaceId
+  const basePath = workspaceId ? previewTarget?.relativePath : props.relativeFilePath
+  const ref = parseNoteLinkHref(href, basePath || '')
   if (ref) {
     event.preventDefault()
     closePreview()
-    dispatchOpenNoteRef(ref)
+    dispatchOpenNoteRef(workspaceId ? { ...ref, workspaceId } : ref)
     return
   }
   if (/^https?:/i.test(href)) {
@@ -292,7 +328,7 @@ const handleOpenNoteRefEvent = () => {
 }
 
 const onEditorSelectionChange = () => {
-  if (document.activeElement?.closest('.tiptap')) closePreview()
+  if (!props.chatScope && document.activeElement?.closest('.tiptap')) closePreview()
 }
 
 onMounted(() => {
@@ -313,8 +349,7 @@ onDeactivated(() => {
 })
 
 onBeforeUnmount(() => {
-  if (showTimer) window.clearTimeout(showTimer)
-  if (hideTimer) window.clearTimeout(hideTimer)
+  closePreview()
   document.removeEventListener('mouseover', onMouseOver)
   document.removeEventListener('mouseout', onMouseOut)
   document.removeEventListener('contextmenu', onContextMenu)

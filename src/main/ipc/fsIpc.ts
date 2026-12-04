@@ -7,14 +7,14 @@ import { readAgentReference, readClipboardAgentAttachment } from '../services/fi
 import { AGENT_REFERENCE_MAX_COUNT } from '../../shared/utils/agent-references';
 import { parseWorkspaceFileTransfer, readWorkspaceFileClipboardHtml, workspaceFileClipboardHtml } from '../../shared/utils/workspace-file-transfer';
 
-ipcMain.handle('fs:readAgentReference', async (event, workspaceId: string, relativePath: string) => {
+ipcMain.handle('fs:readAgentReference', async (event, workspaceId: string, relativePath: string, purpose?: 'link-preview') => {
   const ownsWorkspace = () => typeof workspaceId === 'string' && !!workspaceId && getWindowWorkspace(event.sender) === workspaceId;
   const wrongWorkspace = { success: false, error: 'Window does not own this workspace' };
   if (!ownsWorkspace()) return wrongWorkspace;
   const workspacePath = await getWorkspacePathById(workspaceId);
   if (!ownsWorkspace()) return wrongWorkspace;
   if (!workspacePath) return { success: false, error: 'Workspace not found' };
-  const result = await readAgentReference(workspacePath, relativePath);
+  const result = await readAgentReference(workspacePath, relativePath, purpose);
   return ownsWorkspace() ? result : wrongWorkspace;
 });
 

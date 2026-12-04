@@ -120,6 +120,17 @@ it('does not mark exactly 8192 UTF-8 bytes as a preview', async () => {
   })
 })
 
+it('reads a bounded 256 KiB prefix for link hover without changing the attachment limit', async () => {
+  const prefix = 'a'.repeat(256 * 1024 - 1)
+  await writeFile(path.join(workspace, 'example.md'), prefix + '😺')
+  const linkPreview = await api.fs.readAgentReference('workspace-a', 'example.md', 'link-preview')
+  expect(linkPreview.data?.text.length).toBe(prefix.length)
+  expect(linkPreview.data?.preview).toBe(true)
+  expect((await api.fs.readAgentReference('workspace-a', 'example.md')).data?.text.length).toBe(8192)
+  contents = sender('workspace-b')
+  expect(await api.fs.readAgentReference('workspace-a', 'example.md', 'link-preview')).toMatchObject({ success: false })
+})
+
 it.each([false, ...(process.platform === 'win32' ? [] : [true])])('clips at a UTF-8 boundary (sparse file: %s)', async sparse => {
   const prefix = 'a'.repeat(8187) + 'é'
   const note = path.join(workspace, 'huge.md')

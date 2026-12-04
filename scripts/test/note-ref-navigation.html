@@ -6,6 +6,7 @@ import { useWorkspaceStore } from '/src/renderer/stores/workspace'
 import '/src/renderer/styles/style.css'
 // Memory-only IPC and workspace; no access to user notes or production profile.
 window.reads = []
+window.previewReads = []
 window.targetContent = '# 开始\n\n' + Array.from({length:60},(_,i)=>`段落 ${i}\n\n`).join('') + '## 中文 标题\n\n定位内容唯一标记\n\n' + '尾部\n\n'.repeat(30)
 window.files = {
  'old/deep/prior.md': '以前的笔记',
@@ -18,7 +19,10 @@ const ok = async () => ({success:true})
 window.electronAPI = { platform:'darwin',
  agent:{runStream:{onEvent:()=>()=>{}},listApprovals:async()=>({success:true,data:[]})},
  rag:{status:ok},
- fs:{isFile:async(workspaceId,path,strict)=>{checks.push({workspaceId,path,strict});return {success:true,data:Object.hasOwn(files,path)}}},
+ fs:{
+  isFile:async(workspaceId,path,strict)=>{checks.push({workspaceId,path,strict});return {success:true,data:Object.hasOwn(files,path)}},
+  readAgentReference:async(workspaceId,path,purpose)=>{previewReads.push({workspaceId,path,purpose});const text=files[path];return text===undefined?{success:false}:{success:true,data:{text,preview:false}}},
+ },
  file:{
   readMarkdown:async(path)=>({success:true,data:files[path.replace('/isolated/','')]}),
   writeMarkdown:async(path,content)=>{const relative=path.replace('/isolated/','');if(!(relative in files))return {success:false,error:'fixture ENOENT'};files[relative]=content;return {success:true}},

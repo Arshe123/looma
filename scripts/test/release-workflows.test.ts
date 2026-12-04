@@ -185,6 +185,16 @@ describe('GitHub workflow safety contract', () => {
       expect(job.steps.some((step: any) => step.run?.includes('vitest run'))).toBe(true)
     }
   })
+  it('raises the Node heap limit only for steps that build the app', () => {
+    for (const [job, buildName] of [
+      [ci.jobs.verify, 'Build application'],
+      [release.jobs.build, 'Build native installer without publishing'],
+    ]) {
+      expect(job.env?.NODE_OPTIONS).toBeUndefined()
+      expect(job.steps.filter((step: any) => step.env?.NODE_OPTIONS).map((step: any) => [step.name, step.env.NODE_OPTIONS]))
+        .toEqual([[buildName, '--max-old-space-size=4096']])
+    }
+  })
   it('pins all third-party actions to immutable full commit hashes', () => {
     for (const workflow of [ci, release]) for (const job of Object.values(workflow.jobs) as any[]) {
       for (const step of job.steps) if (step.uses) expect(step.uses).toMatch(/^[\w-]+\/[\w-]+@[a-f0-9]{40}$/)

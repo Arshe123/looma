@@ -66,6 +66,8 @@ jobs:
       - name: Unit and integration tests
         run: npx --no-install vitest run --reporter=default --reporter=junit --outputFile=out/ci-tests.xml
       - name: Build application
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
         run: npm run build
       - name: Retain test report
         if: always()

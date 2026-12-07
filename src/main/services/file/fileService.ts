@@ -4,7 +4,7 @@ import { randomUUID } from 'crypto';
 import { TextDecoder } from 'node:util';
 import type { Result } from '../../../shared/types/Result';
 import { withFileWriteLock } from './fileWriteLock';
-import { readTextWindow, writeTextPatches } from './viewportFileService';
+import { readTextOutline, readTextWindow, writeTextPatches } from './viewportFileService';
 
 export interface TextFileChunk {
   content: string;
@@ -68,6 +68,7 @@ const getCompleteUtf8Length = (buffer: Buffer, requestedLength: number, reachedE
 };
 
 export const fileService = {
+  readTextOutline,
   readTextWindow,
   writeTextPatches,
   async readMarkdown(filePath: string): Promise<Result<string>> {

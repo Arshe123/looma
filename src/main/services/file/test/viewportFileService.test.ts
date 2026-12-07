@@ -82,3 +82,18 @@ it('does not replace the original with an empty file', async () => {
   expect(await fileService.writeTextPatches(file, window.data!.revision, [{ from: 0, to: 1, insert: '' }])).toMatchObject({ success: false, errorCode: 'EMPTY_FILE_WRITE_BLOCKED' })
   expect(await fs.readFile(file, 'utf8')).toBe('a')
 })
+
+it('indexes headings across read blocks without treating fenced code as headings', async () => {
+  const start = '\ufeff# 开头\r\n'
+  const before = start + 'a'.repeat(256 * 1024 - Buffer.byteLength(start) - 3) + '\r\n'
+  const fenced = '````md\r\n' + '🙂'.repeat(150_000) + '\r\n```\r\n# 不是标题\r\n````\r\n'
+  const { file } = await fixture(before + fenced + '## 远端 ###\r\n结尾\r\n====\r\n')
+  const revision = (await fileService.readTextWindow(file, 0, 16)).data!.revision
+  expect(await fileService.readTextOutline(file, revision)).toMatchObject({ success: true, data: [
+    { text: '开头', level: 1, line: 1, byteOffset: 3 },
+    { text: '远端', level: 2, line: 8, byteOffset: Buffer.byteLength(before + fenced) },
+    { text: '结尾', level: 1, line: 9, byteOffset: Buffer.byteLength(before + fenced + '## 远端 ###\r\n') },
+  ] })
+  await fs.appendFile(file, '# 新标题\n')
+  expect(await fileService.readTextOutline(file, revision)).toMatchObject({ success: false, errorCode: 'FILE_CHANGED_ON_DISK' })
+})

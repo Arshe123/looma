@@ -28,6 +28,7 @@ import {
   type OpenNoteRefEventDetail,
 } from '@/shared/utils/note-link-ref'
 import { matchesAppShortcut } from '@/shared/utils/app-shortcuts'
+import { NOTE_VIEWPORT_BYTES } from '@/shared/utils/markdown-chunks'
 
 const workspaceStore = useWorkspaceStore()
 const externalDocuments = useExternalDocumentsStore()
@@ -132,8 +133,26 @@ const onEditorRetry = () => {
   editorReloadNonce.value += 1
 }
 
-const jumpToHeading = (event: Event) => {
-  const detail = (event as CustomEvent<MarkdownOutlineItem>).detail
+const jumpToHeading = async (event: Event) => {
+  const detail = (event as CustomEvent<MarkdownOutlineItem & { relativePath?: string; workspaceId?: string; viewportRevision?: string }>).detail
+  if (!detail) return
+  if (detail.byteOffset !== undefined) {
+    const rel = workspaceStore.activeFileRelativePath
+    const state = workspaceStore.activeTextFileState
+    if (externalDocuments.activeId || rel !== detail.relativePath || workspaceStore.activeWorkspaceId !== detail.workspaceId
+      || workspaceStore.activeTab?.kind !== 'file' || !state?.viewport || state.viewport.revision !== detail.viewportRevision) return
+    currentEditorRef.value?.flushPendingContent?.()
+    if (workspaceStore.isFileDirty(rel)) {
+      const saved = await workspaceStore.saveActiveFileContent(undefined, rel)
+      if (saved.success && workspaceStore.activeFileRelativePath === rel && workspaceStore.activeWorkspaceId === detail.workspaceId) {
+        workspaceStore.setError('已保存修改。大纲更新后，请重新点击标题。')
+      }
+      return
+    }
+    const anchor = detail.byteOffset
+    await workspaceStore.moveTextViewport(rel, Math.max(0, anchor - NOTE_VIEWPORT_BYTES / 4), anchor)
+    return
+  }
   if (externalDocuments.activeId) {
     externalDocumentsRef.value?.scrollToHeading(externalDocuments.activeId, detail)
     return

@@ -63,6 +63,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('file:readTextChunk', filePath, offset, length),
     readTextWindow: (filePath: string, offset: number, length: number, revision?: string) =>
       ipcRenderer.invoke('file:readTextWindow', filePath, offset, length, revision),
+    readTextOutline: (filePath: string, revision: string) => ipcRenderer.invoke('file:readTextOutline', filePath, revision),
     writeTextPatches: (filePath: string, revision: string, patches: import('../shared/types/text-viewport').TextBytePatch[]) =>
       ipcRenderer.invoke('file:writeTextPatches', filePath, revision, patches),
     readFileBase64: (filePath: string) => ipcRenderer.invoke('file:readFileBase64', filePath),

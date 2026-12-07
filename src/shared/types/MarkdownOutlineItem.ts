@@ -4,4 +4,5 @@ export interface MarkdownOutlineItem {
   level: number
   text: string
   line: number
+  byteOffset?: number
 }

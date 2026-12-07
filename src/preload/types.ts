@@ -313,6 +313,7 @@ interface ElectronAPI {
     readMarkdown: (filePath: string) => Promise<Result<string>>;
     readTextChunk: (filePath: string, offset: number, length: number) => Promise<Result<TextFileChunkPayload>>;
     readTextWindow: (filePath: string, offset: number, length: number, revision?: string) => Promise<Result<import('../shared/types/text-viewport').TextWindow>>;
+    readTextOutline: (filePath: string, revision: string) => Promise<Result<import('../shared/types/MarkdownOutlineItem').MarkdownOutlineItem[]>>;
     writeTextPatches: (filePath: string, revision: string, patches: import('../shared/types/text-viewport').TextBytePatch[]) => Promise<Result<import('../shared/types/text-viewport').TextWindowVersion>>;
     readFileBase64: (filePath: string) => Promise<Result<string>>;
     getFileStats: (filePath: string) => Promise<Result<{ size: number }>>;

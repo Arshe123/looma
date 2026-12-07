@@ -25,6 +25,7 @@ let outlineWorker: Worker | null = null
 let activeRequestId = 0
 let contentRevision = 0
 let hasPersistedExpansion = false
+let lastDiskOutlineKey = ''
 
 const outlineSource = computed(() => {
   if (externalDocuments.activeId) {
@@ -36,7 +37,11 @@ const outlineSource = computed(() => {
     return { key: tab.id, content: helpMarkdown, available: true }
   }
   if (tab?.kind === 'file' && isWorkspaceMarkdownPath(tab.relativePath)) {
-    if (workspaceStore.activeTextFileState?.viewport) return { key: tab.id, content: '', available: false }
+    const viewport = workspaceStore.activeTextFileState?.viewport
+    if (viewport) {
+      return { key: tab.id, content: '', available: true, viewportRevision: viewport.revision, relativePath: tab.relativePath,
+        filePath: workspaceStore.activeFilePath, workspaceId: workspaceStore.activeWorkspaceId }
+    }
     return { key: tab.id, content: workspaceStore.activeFileContent, available: true }
   }
   return { key: tab?.id || '', content: '', available: false }
@@ -102,11 +107,11 @@ const ensureOutlineWorker = () => {
   return outlineWorker
 }
 
-const requestOutline = (content: string | undefined, resetExpansion: boolean) => {
+const requestOutline = (content: string | undefined, resetExpansion: boolean, indexedItems?: MarkdownOutlineItem[]) => {
   const worker = ensureOutlineWorker()
   const requestId = activeRequestId + 1
   activeRequestId = requestId
-  if (content !== undefined) contentRevision += 1
+  if (content !== undefined || indexedItems !== undefined) contentRevision += 1
   outlineError.value = ''
   isOutlineLoading.value = true
 
@@ -118,6 +123,7 @@ const requestOutline = (content: string | undefined, resetExpansion: boolean) =>
   worker?.postMessage({
     requestId,
     ...(content !== undefined ? { content } : {}),
+    ...(indexedItems !== undefined ? { indexedItems } : {}),
     contentRevision,
     expandedIds: Array.from(expandedHeadingIds.value),
     knownIds: Array.from(knownHeadingIds.value),
@@ -127,8 +133,12 @@ const requestOutline = (content: string | undefined, resetExpansion: boolean) =>
 }
 
 watch(
-  () => [outlineSource.value.key, outlineSource.value.content, outlineSource.value.available] as const,
-  ([sourceKey, content, available]) => {
+  () => [outlineSource.value.key, outlineSource.value.content, outlineSource.value.available, outlineSource.value.viewportRevision,
+    outlineSource.value.filePath, outlineSource.value.workspaceId] as const,
+  async ([sourceKey, content, available, revision, filePath, workspaceId]) => {
+    const diskKey = revision && filePath ? JSON.stringify([workspaceId, sourceKey, filePath, revision]) : ''
+    if (diskKey && diskKey === lastDiskOutlineKey) return
+    lastDiskOutlineKey = diskKey
     activeRequestId += 1
 
     if (!available) {
@@ -144,6 +154,22 @@ watch(
       knownHeadingIds.value = new Set()
     }
     lastActivePath.value = sourceKey
+    if (revision && filePath) {
+      const requestId = activeRequestId
+      outlineItems.value = []
+      visibleRows.value = []
+      outlineError.value = ''
+      isOutlineLoading.value = true
+      const result = await window.electronAPI.file.readTextOutline(filePath, revision).catch(() => undefined)
+      if (requestId !== activeRequestId) return
+      if (!result?.success || !result.data) {
+        isOutlineLoading.value = false
+        outlineError.value = result?.error || '无法生成大文件大纲。'
+        return
+      }
+      requestOutline(undefined, resetExpansion, result.data)
+      return
+    }
     requestOutline(content, resetExpansion)
   },
   { immediate: true },
@@ -171,7 +197,9 @@ const toggleHeading = (id: string) => {
 }
 
 const jumpToHeading = (item: MarkdownOutlineItem) => {
-  window.dispatchEvent(new CustomEvent('looma:jump-to-heading', { detail: item }))
+  const { relativePath, workspaceId, viewportRevision } = outlineSource.value
+  const detail = item.byteOffset === undefined ? item : { ...item, relativePath, workspaceId, viewportRevision }
+  window.dispatchEvent(new CustomEvent('looma:jump-to-heading', { detail }))
 }
 </script>
 
@@ -183,7 +211,7 @@ const jumpToHeading = (item: MarkdownOutlineItem) => {
 
     <div class="min-h-0 flex-1 overflow-hidden">
       <div v-if="!isOutlineAvailable" class="h-full p-4 text-sm text-text-muted">
-        {{ workspaceStore.activeTextFileState?.viewport && !externalDocuments.activeId ? '大文件按需加载，暂不生成全文大纲。' : '大纲仅支持 Markdown 文件。' }}
+        大纲仅支持 Markdown 文件。
       </div>
       <div v-else-if="isOutlineLoading && outlineItems.length === 0" class="h-full p-4 text-sm text-text-muted">
         大纲加载中...

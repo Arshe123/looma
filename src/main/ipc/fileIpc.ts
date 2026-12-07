@@ -14,6 +14,7 @@ ipcMain.handle('file:readTextChunk', async (_, filePath: string, offset: number,
 
 ipcMain.handle('file:readTextWindow', (_, filePath: string, offset: number, length: number, revision?: string) =>
   fileService.readTextWindow(filePath, offset, length, revision));
+ipcMain.handle('file:readTextOutline', (_, filePath: string, revision: string) => fileService.readTextOutline(filePath, revision));
 ipcMain.handle('file:writeTextPatches', (_, filePath: string, revision: string, patches: TextBytePatch[]) =>
   fileService.writeTextPatches(filePath, revision, patches));
 

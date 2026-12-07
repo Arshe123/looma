@@ -22,9 +22,12 @@ fs.writeFileSync(path.join(metadata, 'workspaces.json'), JSON.stringify({
   order: ['fixture'], activeId: 'fixture',
 }))
 const file = path.join(workspace, 'viewport.md')
-const early = '# 首屏\r\n\r\n' + '这是一段首部说明。'.repeat(6) + '\r\n'
-const middle = '# 远端\r\n\r\n' + '这是远端窗口说明。'.repeat(6) + '\r\n'
-const source = early.repeat(90_000) + middle.repeat(90_000)
+const outlineOnly = process.argv.includes('--outline')
+const early = ('这是一段首部说明。'.repeat(6) + '\r\n\r\n').repeat(179_000)
+const beforeTarget = '# 首屏\r\n\r\n' + early + '~~~~\r\n# 围栏内伪标题\r\n~~~~\r\n\r\n'
+const source = outlineOnly ? beforeTarget + '# 远端唯一标题\r\n\r\n' + early.slice(0, 200_000)
+  : ('# 首屏\r\n\r\n' + '这是一段首部说明。'.repeat(6) + '\r\n').repeat(90_000)
+    + ('# 远端\r\n\r\n' + '这是远端窗口说明。'.repeat(6) + '\r\n').repeat(90_000)
 fs.writeFileSync(file, source)
 const size = fs.statSync(file).size
 assert.ok(size > 25 * 1024 * 1024)
@@ -72,8 +75,30 @@ function finish(code) {
   await until(async () => await run(`!!${surface}?.isContentEditable`), 'editable first window')
   assert.equal(await run(`!!${input}`), false, 'no separate position slider')
   assert.ok(events.filter(([c]) => c === 'file:readTextWindow').length === 1)
+  assert.equal(events.filter(([c]) => c === 'file:readTextOutline').length, 0, 'closed outline must not scan the note')
   win.webContents.debugger.attach('1.3')
   await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
+  if (outlineOnly) {
+    phase = 'outline'
+    await win.webContents.debugger.sendCommand('Page.bringToFront')
+    const toolbar = 'document.querySelector(\'[data-sidebar-item="outline"]\')'
+    await run(`if (${toolbar}.getAttribute('aria-pressed') !== 'true') ${toolbar}.click()`)
+    const heading = '[...document.querySelectorAll("button")].find(el => el.textContent.trim() === "远端唯一标题")'
+    await until(async () => await run(`!!(${heading})`), 'disk outline lists the distant heading')
+    assert.equal(await run('[...document.querySelectorAll("button")].some(el => el.textContent.trim() === "围栏内伪标题")'), false)
+    assert.equal(events.filter(([c]) => c === 'file:readTextOutline').length, 1)
+    const startJump = events.length
+    await run(`(${heading}).click()`)
+    await until(async () => await run(`(() => {const content=${surface}; if (!content) return false; const target=[...content.querySelectorAll('.cm-line')].find(line=>line.textContent.includes('远端唯一标题')); const scroller=content.closest('.cm-scroller').getBoundingClientRect(); const y=target?.getBoundingClientRect().top; return y>=scroller.top-12 && y<scroller.top+scroller.height;})()`), 'distant heading is in the viewport')
+    const jumpReads = events.slice(startJump).filter(([c]) => c === 'file:readTextWindow')
+    assert.equal(jumpReads.length, 1)
+    assert.ok(jumpReads[0][1] > size * 0.8 && jumpReads[0][2] <= 128 * 1024)
+    assert.equal(events.filter(([c]) => c === 'file:readTextOutline').length, 1, 'window changes do not reindex the same disk revision')
+    assert.equal(events.filter(([channel]) => channel === 'file:readMarkdown' || channel === 'file:writeMarkdown').length, 0)
+    assert.equal(fs.readFileSync(file, 'utf8'), source)
+    console.log('PASS: lazy full outline skips fences and jumps directly to a distant visible heading without loading intervening text')
+    return finish(0)
+  }
   const insert = async text => {
     await run(`${surface}.focus()`)
     await win.webContents.debugger.sendCommand('Input.insertText', { text })
@@ -92,6 +117,7 @@ function finish(code) {
   const after = fs.readFileSync(file, 'utf8')
   assert.equal(after.replace('首窗修改🙂', '').replace('次窗修改🙂', ''), source)
   assert.ok(after.indexOf('次窗修改🙂') > 32 * 1024, 'the second edit must land beyond the initial view')
+
   assert.equal(events.filter(([channel]) => channel === 'file:readMarkdown' || channel === 'file:writeMarkdown').length, 0)
   assert.ok(events.filter(([channel]) => channel === 'file:readTextWindow').every(([, , length]) => length <= 128 * 1024))
   console.log('PASS: no position slider; production workspace loads the next window on scroll, saves both patches and preserves every other byte')

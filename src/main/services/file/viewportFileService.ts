@@ -6,6 +6,8 @@ import { TextDecoder } from 'node:util'
 import type { Result } from '../../../shared/types/Result'
 import type { TextWindow, TextWindowVersion, TextBytePatch } from '../../../shared/types/text-viewport'
 import { withFileWriteLock } from './fileWriteLock'
+import { ViewportOutlineScanner } from './viewportOutlineScanner'
+import type { MarkdownOutlineItem } from '../../../shared/types/MarkdownOutlineItem'
 
 const MAX_WINDOW = 1024 * 1024
 const COPY_BYTES = 256 * 1024
@@ -104,6 +106,45 @@ export async function readTextWindow(file: string, offset: number, length: numbe
     }
   } catch {
     return { success: false, error: '无法读取文件片段。' }
+  }
+}
+
+const outlineCache = new Map<string, { revision: string; items: MarkdownOutlineItem[] }>()
+
+export async function readTextOutline(file: string, revision: string): Promise<Result<MarkdownOutlineItem[]>> {
+  try {
+    const snapshot = await openSnapshot(file)
+    if (!snapshot) return conflict
+    const { handle, pathStat, stat } = snapshot
+    try {
+      const version = versionOf(stat)
+      if (version.revision !== revision) return conflict
+      const cached = outlineCache.get(file)
+      if (cached?.revision === revision) return { success: true, data: cached.items }
+      const scanner = new ViewportOutlineScanner()
+      const utf8 = decoder()
+      const buffer = Buffer.allocUnsafe(COPY_BYTES)
+      for (let offset = 0; offset < version.totalBytes; offset += buffer.length) {
+        const length = Math.min(buffer.length, version.totalBytes - offset)
+        if (!await readExactly(handle, buffer, length, offset)) return conflict
+        const bytes = buffer.subarray(0, length)
+        if (bytes.includes(0)) return unsupported
+        try { utf8.decode(bytes, { stream: true }) } catch { return unsupported }
+        scanner.push(bytes)
+      }
+      try { utf8.decode() } catch { return unsupported }
+      const items = scanner.finish()
+      if (!await stillCurrent(file, handle, pathStat, stat)) return conflict
+      outlineCache.delete(file)
+      const oldest = outlineCache.keys().next().value
+      if (outlineCache.size >= 3 && oldest !== undefined) outlineCache.delete(oldest)
+      outlineCache.set(file, { revision, items })
+      return { success: true, data: items }
+    } finally {
+      await handle.close()
+    }
+  } catch (error) {
+    return { success: false, error: error instanceof RangeError ? error.message : '无法生成大文件大纲。' }
   }
 }
 

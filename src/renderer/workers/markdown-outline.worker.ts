@@ -11,6 +11,7 @@ import type { MarkdownOutlineItem } from '@/shared/types/MarkdownOutlineItem'
 type MarkdownOutlineWorkerRequest = {
   requestId: number
   content?: string
+  indexedItems?: MarkdownOutlineItem[]
   contentRevision: number
   expandedIds: string[]
   knownIds: string[]
@@ -44,12 +45,13 @@ const getErrorMessage = (error: unknown) => {
 let cachedOutline: { revision: number; items: MarkdownOutlineItem[]; tree: OutlineTreeNode[] } | null = null
 
 self.onmessage = (event: MessageEvent<MarkdownOutlineWorkerRequest>) => {
-  const { requestId, content, contentRevision, expandedIds, knownIds, resetExpansion, hasPersistedExpansion } = event.data
+  const { requestId, content, indexedItems, contentRevision, expandedIds, knownIds, resetExpansion, hasPersistedExpansion } = event.data
 
   try {
-    if (content !== undefined) {
+    const hasSource = content !== undefined || indexedItems !== undefined
+    if (hasSource) {
       cachedOutline = null
-      const items = parseMarkdownOutline(content)
+      const items = indexedItems ?? parseMarkdownOutline(content ?? '')
       cachedOutline = { revision: contentRevision, items, tree: buildOutlineTree(items) }
     }
     if (!cachedOutline || cachedOutline.revision !== contentRevision) {
@@ -62,8 +64,8 @@ self.onmessage = (event: MessageEvent<MarkdownOutlineWorkerRequest>) => {
       expandedIds,
       knownIds,
       // Explicit expansion must not reapply defaults while a parse reply is pending.
-      content === undefined ? true : resetExpansion,
-      content === undefined ? true : hasPersistedExpansion,
+      !hasSource || resetExpansion,
+      !hasSource || hasPersistedExpansion,
       outlineTree,
     )
     const visibleRows = flattenOutlineTree(outlineTree, new Set(nextExpandedIds))

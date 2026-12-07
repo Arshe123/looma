@@ -55,6 +55,8 @@ const props = withDefaults(defineProps<{
   sourceOnly?: boolean
   showLineNumbers?: boolean
   scrollSyncEnabled?: boolean
+  viewport?: boolean
+  viewportReadOnly?: boolean
   noteRelations?: NoteTitleRelations
 }>(), { sourceOnly: false, showLineNumbers: true, scrollSyncEnabled: false, isLoadingFullContent: false })
 const emit = defineEmits<{
@@ -65,6 +67,7 @@ const emit = defineEmits<{
   (event: 'request-edit', offset: number): void
   (event: 'load-more'): void
   (event: 'scroll-sync', state: ScrollSyncState): void
+  (event: 'viewport-scroll', state: ScrollSyncState): void
 }>()
 const container = ref<HTMLElement | null>(null)
 const settings = useSettingsStore()
@@ -182,7 +185,7 @@ function syncFromDocument(forceSelection = false) {
 }
 function dispatchTransactions(transactions: readonly Transaction[], current: EditorView) {
   for (const transaction of transactions) {
-    if (!enabled || (props.isPartial && transaction.docChanged)) continue
+    if (!enabled || ((props.isPartial || props.viewportReadOnly) && transaction.docChanged)) continue
     if (!transaction.docChanged) {
       current.update([transaction])
       if (transaction.selection) {
@@ -413,6 +416,7 @@ function handleScroll() {
     const root = view.scrollDOM
     if (props.isPartial && !props.isLoadingMore && root.scrollHeight - root.scrollTop - root.clientHeight < 1200) emit('load-more')
     if (props.scrollSyncEnabled) emit('scroll-sync', getScrollState())
+    if (props.viewport && !view.composing && view.state.selection.main.empty) emit('viewport-scroll', getScrollState())
   })
 }
 async function scrollToLine(line: number) {
@@ -434,8 +438,8 @@ function queueMetadata() {
 watch([() => props.content, () => props.isPartial], queueMetadata)
 watch(() => props.noteRelations, () => view?.dispatch({ effects: refreshContinuousMarkdown.of(null) }), { deep: true })
 watch(() => props.documentRevision, () => syncFromDocument())
-watch(() => props.isPartial, () => {
-  view?.dispatch({ effects: editability.reconfigure(EditorState.readOnly.of(props.isPartial)) })
+watch([() => props.isPartial, () => props.viewportReadOnly], () => {
+  view?.dispatch({ effects: editability.reconfigure(EditorState.readOnly.of(props.isPartial || !!props.viewportReadOnly)) })
 })
 watch(() => props.sourceOnly, () => {
   clipboard.invalidate()
@@ -467,7 +471,7 @@ onMounted(() => {
         return String(number)
       } }),
       markdown({ base: markdownLanguage, extensions: continuousMarkdownSyntax, addKeymap: false, pasteURLAsLink: false, completeHTMLTags: false }),
-      editability.of(EditorState.readOnly.of(props.isPartial)), presentation.of(presentationExtension()),
+      editability.of(EditorState.readOnly.of(props.isPartial || !!props.viewportReadOnly)), presentation.of(presentationExtension()),
       // User-configured text formatting wins over CodeMirror defaults (Mod-i).
       Prec.highest(EditorView.domEventHandlers({ keydown: handleKeyDown })),
       keymap.of([{ key: 'Mod-z', run: () => undo() }, { key: 'Mod-Shift-z', run: () => undo(true) }, { key: 'Mod-y', run: () => undo(true) }, ...markdownKeymap, indentWithTab, ...defaultKeymap]),
@@ -498,7 +502,7 @@ onMounted(() => {
   }) })
   localRevision = doc().revision
   view.scrollDOM.addEventListener('scroll', handleScroll, { passive: true })
-  if (!props.sourceOnly) {
+  if (!props.sourceOnly && !props.viewport) {
     metadataWorker = new Worker(new URL('../../workers/chunked-note-metadata.worker.ts', import.meta.url), { type: 'module' })
     metadataWorker.onmessage = (event: MessageEvent<{ requestId: number; revision: number; metadata: NoteTitleMetadata | null; references: MarkdownReferenceIndex }>) => {
       if (event.data.requestId !== metadataRequest || event.data.revision !== doc().revision) return

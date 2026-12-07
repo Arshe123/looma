@@ -47,7 +47,7 @@ export const useNoteRelationsStore = defineStore('note-relations', () => {
   function updateDrafts() {
     const overrides = new Map<string, GraphNote>()
     for (const [path, state] of Object.entries(workspace.openedTextFileContents)) {
-      if (state.isPartial || state.isLoading || !/\.(md|txt)$/i.test(path)) continue
+      if (state.isPartial || state.isLoading || state.viewport || !/\.(md|txt)$/i.test(path)) continue
       let cached = draftCache.get(path)
       if (!cached || cached.content !== state.content) {
         cached = { content: state.content, note: parseGraphNote(path, state.content) }

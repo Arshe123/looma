@@ -36,6 +36,7 @@ const outlineSource = computed(() => {
     return { key: tab.id, content: helpMarkdown, available: true }
   }
   if (tab?.kind === 'file' && isWorkspaceMarkdownPath(tab.relativePath)) {
+    if (workspaceStore.activeTextFileState?.viewport) return { key: tab.id, content: '', available: false }
     return { key: tab.id, content: workspaceStore.activeFileContent, available: true }
   }
   return { key: tab?.id || '', content: '', available: false }
@@ -182,7 +183,7 @@ const jumpToHeading = (item: MarkdownOutlineItem) => {
 
     <div class="min-h-0 flex-1 overflow-hidden">
       <div v-if="!isOutlineAvailable" class="h-full p-4 text-sm text-text-muted">
-        大纲仅支持 Markdown 文件。
+        {{ workspaceStore.activeTextFileState?.viewport && !externalDocuments.activeId ? '大文件按需加载，暂不生成全文大纲。' : '大纲仅支持 Markdown 文件。' }}
       </div>
       <div v-else-if="isOutlineLoading && outlineItems.length === 0" class="h-full p-4 text-sm text-text-muted">
         大纲加载中...

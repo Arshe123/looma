@@ -48,7 +48,8 @@ import {
 } from './workspace-tab-utils'
 import type { AgentDiffViewState, AiAssistantConversation, AiAssistantMessage, AiAssistantMessageAction, AiAssistantState, EditorSession, FileWorkspaceTab, FsEntry, OpenTextFileState, ResolvedThemeName, SettingsSectionId, SidebarPanelId, SystemPageId, SystemWorkspaceTab, ThemeName, UndoAction, Workspace, WorkspaceTab } from './workspace-types'
 import { getAiAssistantConversationTitle, normalizeAiAssistantSourcePath, sortAiAssistantConversations } from './workspace-ai-utils'
-import { LARGE_NOTE_BYTES, NOTE_INITIAL_CHUNK_BYTES, NOTE_NEXT_CHUNK_BYTES } from '@/shared/utils/markdown-chunks'
+import { LARGE_NOTE_BYTES, NOTE_INITIAL_CHUNK_BYTES, NOTE_NEXT_CHUNK_BYTES, NOTE_VIEWPORT_BYTES, VIEWPORT_NOTE_BYTES } from '@/shared/utils/markdown-chunks'
+import { getViewportMarkdownEdit } from '@/renderer/components/editor/viewportMarkdownEdits'
 import { normalizeMarkdownNoteLinks } from '@/shared/utils/markdown-note-links'
 import { buildCreateMarkdownName } from '@/shared/utils/file-tree-utils'
 import { normalizeAgentReferences, type AgentReference } from '@/shared/utils/agent-references'
@@ -1229,7 +1230,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (tab.kind === 'file') {
         const state = this.openedTextFileContents[tab.relativePath]
         const result = await this.saveActiveFileContent(state?.content, tab.relativePath)
-        return result.success
+        return result.success && (!state?.viewport || !this.isFileDirty(tab.relativePath))
       }
       return true
     },
@@ -2250,12 +2251,13 @@ export const useWorkspaceStore = defineStore('workspace', {
       state.recoveryRevision = revision
       const recoveryApi = window.electronAPI.draftRecovery
       if (!recoveryApi) return revision
+      if (state.viewport?.recoveryBlocked) return
       try {
         const result = await recoveryApi.save({
           workspaceId,
           relativePath: rel,
-          draftContent: state.content,
-          baseContent: state.loadedContent,
+          draftContent: state.viewport ? JSON.stringify({ viewport: 1, ...state.viewport, original: state.loadedContent, edited: state.content }) : state.content,
+          baseContent: state.viewport ? `viewport:${state.viewport.revision}` : state.loadedContent,
           revision,
         })
         if (!result.success && this.activeWorkspaceId === workspaceId) {
@@ -2291,6 +2293,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       const key = draftRecoveryKey(workspaceId, rel)
       const timer = setTimeout(() => {
         draftRecoveryTimers.delete(key)
+        if (state.viewport) { void this.persistDraftRecoveryNow(rel); return }
         window.electronAPI.draftRecovery?.save({
           workspaceId,
           relativePath: rel,
@@ -2370,6 +2373,7 @@ export const useWorkspaceStore = defineStore('workspace', {
       if (!rel) return
       const existing = this.openedTextFileContents[rel]
       if (existing?.isPartial) return
+      if (existing?.viewport?.recoveryBlocked) return
       if (existing?.content !== content) this.retainTab(getFileTabId(rel))
       this.openedTextFileContents[rel] = {
         ...(existing || {
@@ -2467,7 +2471,16 @@ export const useWorkspaceStore = defineStore('workspace', {
         return r
       }
 
-      const r = await window.electronAPI.file.readTextChunk(absPath, 0, NOTE_INITIAL_CHUNK_BYTES)
+      const fileApi = window.electronAPI.file
+      if (fileApi.getFileStats) {
+        const info = await fileApi.getFileStats(absPath).catch(() => undefined)
+        if (this.activeWorkspaceId !== workspaceId || this.openedTextFileContents[rel]?.loadRequestId !== loadRequestId) return { success: true as const }
+        if (info?.success && info.data && info.data.size >= VIEWPORT_NOTE_BYTES) {
+          const anchor = this.fileSessions[rel]?.markdownViewportByte ?? 0
+          return this.openTextViewport(rel, Math.max(0, anchor - NOTE_VIEWPORT_BYTES / 4), anchor)
+        }
+      }
+      const r = await fileApi.readTextChunk(absPath, 0, NOTE_INITIAL_CHUNK_BYTES)
       if (!workspaceId || this.activeWorkspaceId !== workspaceId || this.resolveAbsolutePath(rel) !== absPath) return
       if (this.openedTextFileContents[rel]?.loadRequestId !== loadRequestId) return { success: true as const }
       if (!r.success || r.data === undefined) {
@@ -2480,6 +2493,9 @@ export const useWorkspaceStore = defineStore('workspace', {
           failedState.loadError = failedState.saveError
         }
         return r
+      }
+      if (r.data.totalBytes >= VIEWPORT_NOTE_BYTES) {
+        return this.openTextViewport(rel, this.fileSessions[rel]?.markdownViewportByte ?? 0)
       }
       const isPartial = !r.data.done
       this.openedTextFileContents[rel] = {
@@ -2500,12 +2516,145 @@ export const useWorkspaceStore = defineStore('workspace', {
       return r
     },
 
+    async openTextViewport(rel: string, offset: number, anchor = offset, refresh = false): Promise<Result<void>> {
+      const state = this.openedTextFileContents[rel]
+      const workspaceId = this.activeWorkspaceId
+      const file = this.resolveAbsolutePath(rel)
+      if (!state || !file || !workspaceId) return { success: false, error: '笔记已关闭。' }
+      const requestId = state.loadRequestId
+      const initial = !state.viewport
+      const current = () => this.activeWorkspaceId === workspaceId && this.openedTextFileContents[rel]?.loadRequestId === requestId
+      state.isLoadingMore = true
+      try {
+        const api = window.electronAPI
+        const read = (at: number, revision?: string) => api.file.readTextWindow(file, at, NOTE_VIEWPORT_BYTES, revision)
+        const target = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0
+        let result = await read(target, refresh ? undefined : state.viewport?.revision)
+        if (result.success && result.data?.done && !result.data.content && result.data.totalBytes && target > 0) {
+          result = await read(Math.max(0, result.data.totalBytes - NOTE_VIEWPORT_BYTES), result.data.revision)
+        }
+        if (!result.success || !result.data) throw new Error(result.error || '无法读取大文件片段。')
+        let data = result.data
+        let edited = data.content
+        let recoveryBlocked = false
+        let recoveryRevision: string | undefined
+        let saveError = ''
+        if (initial && api.draftRecovery) {
+          const lookup = await api.draftRecovery.get(workspaceId, rel, `viewport:${data.revision}`)
+          if (!lookup.success) throw new Error(lookup.error || '无法检查恢复草稿。')
+          if (lookup.data && lookup.data.status !== 'none') {
+            const draft = lookup.data.draft
+            let saved: { viewport?: number; offset: number; end: number; revision: string; original: string; edited: string } | undefined
+            if (draft.draftContent.length <= 5 * 1024 * 1024) {
+              try { saved = JSON.parse(draft.draftContent) } catch { /* legacy draft */ }
+            }
+            recoveryRevision = draft.revision
+            if (saved?.viewport === 1 && Number.isSafeInteger(saved.offset) && saved.offset >= 0
+              && Number.isSafeInteger(saved.end) && saved.end >= saved.offset && typeof saved.revision === 'string'
+              && typeof saved.original === 'string' && typeof saved.edited === 'string') {
+              const restored = await read(saved.offset, data.revision)
+              if (restored.success && restored.data && saved.revision === data.revision
+                && restored.data.offset === saved.offset && restored.data.content.startsWith(saved.original)) {
+                data = { ...restored.data, content: saved.original, nextOffset: saved.end }
+                edited = saved.edited
+                anchor = saved.offset
+              } else {
+                data = { ...data, content: saved.original, offset: saved.offset, nextOffset: saved.end, revision: saved.revision }
+                edited = saved.edited
+                anchor = saved.offset
+                recoveryBlocked = true
+                saveError = '磁盘文件已变化；已显示恢复草稿供复制，不会覆盖原文件。'
+              }
+            } else {
+              recoveryBlocked = true
+              saveError = '此笔记有旧版恢复草稿，草稿已保留，大文件模式不会覆盖它。'
+            }
+          }
+        }
+        if (!current() || this.isFileDirty(rel)) return { success: false, error: '笔记已修改或关闭，未切换片段。' }
+        if (refresh && state.viewport?.revision === data.revision) return { success: true }
+        this.openedTextFileContents[rel] = {
+          content: edited, loadedContent: data.content, isSaving: false, saveError, isPartial: false,
+          isLoading: false, isLoadingMore: false, totalBytes: data.totalBytes, useChunkedPreview: true,
+          loadRequestId: ++this.nextTextFileLoadRequestId, recoveryRevision,
+          viewport: { offset: data.offset, end: data.nextOffset, revision: data.revision, anchor, recoveryBlocked },
+        }
+        if (edited !== data.content) this.retainTab(getFileTabId(rel))
+        return { success: true }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '无法读取大文件片段。'
+        if (current()) {
+          const latest = this.openedTextFileContents[rel]
+          latest.saveError = message
+          latest.isLoading = false
+          if (initial) { latest.loadError = message; latest.isPartial = false }
+        }
+        return { success: false, error: message }
+      } finally {
+        if (current()) this.openedTextFileContents[rel].isLoadingMore = false
+      }
+    },
+
+    async moveTextViewport(relativePath: string, offset: number, anchor = offset): Promise<Result<void>> {
+      const rel = normalizeDir(relativePath)
+      const state = this.openedTextFileContents[rel]
+      if (!state?.viewport || state.isSaving || state.isLoadingMore || state.viewport.recoveryBlocked) return { success: false }
+      if (this.isFileDirty(rel)) {
+        const result = await this.saveTextViewport(rel)
+        if (!result.success || this.isFileDirty(rel) || this.openedTextFileContents[rel]?.loadRequestId !== state.loadRequestId) return { success: false, error: result.error }
+        const delta = (this.openedTextFileContents[rel].totalBytes ?? 0) - (state.totalBytes ?? 0)
+        // Offsets beyond the previous window move with the changed bytes.
+        if (offset >= state.viewport.end) offset += delta
+        if (anchor >= state.viewport.end) anchor += delta
+      }
+      return this.openTextViewport(rel, offset, anchor)
+    },
+
+    async saveTextViewport(rel: string): Promise<Result<void>> {
+      const state = this.openedTextFileContents[rel]
+      const file = this.resolveAbsolutePath(rel)
+      const workspaceId = this.activeWorkspaceId
+      const viewport = state?.viewport
+      if (!file || !workspaceId || !viewport || state.isSaving || state.isLoadingMore || viewport.recoveryBlocked || state.hasPendingEditorChanges) return { success: false, error: '当前片段不能保存。' }
+      const edited = state.content
+      const patch = getViewportMarkdownEdit(state.loadedContent, edited, viewport.offset)
+      if (!patch) return { success: true }
+      const current = () => this.activeWorkspaceId === workspaceId && this.openedTextFileContents[rel]?.loadRequestId === state.loadRequestId
+        ? this.openedTextFileContents[rel] : undefined
+      state.isSaving = true
+      try {
+        const dropRevision = await this.persistDraftRecoveryNow(rel)
+        if (!current()) return { success: false, error: '笔记已关闭。' }
+        const result = await window.electronAPI.file.writeTextPatches(file, viewport.revision, [patch])
+        if (!result.success || !result.data) throw new Error(result.error || '无法保存当前片段。')
+        const latest = current()
+        if (latest) {
+          latest.loadedContent = edited
+          latest.viewport = { ...viewport, revision: result.data.revision, end: viewport.offset + new TextEncoder().encode(edited).length }
+          latest.totalBytes = result.data.totalBytes
+          latest.saveError = ''
+          if (latest.content !== edited) this.scheduleDraftRecovery(rel)
+          else if (latest.recoveryRevision === dropRevision) latest.recoveryRevision = undefined
+        }
+        if (dropRevision) await window.electronAPI.draftRecovery?.remove(workspaceId, rel, dropRevision).catch(() => {})
+        return { success: true }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '无法保存当前片段。'
+        const latest = current()
+        if (latest) latest.saveError = message
+        return { success: false, error: message }
+      } finally {
+        const latest = current()
+        if (latest) latest.isSaving = false
+      }
+    },
+
     async loadNextTextFileChunk(relativePath: string) {
       const rel = normalizeDir(relativePath)
       const state = this.openedTextFileContents[rel]
       const workspaceId = this.activeWorkspaceId
       const absPath = this.resolveAbsolutePath(rel)
-      if (!state || !state.isPartial || state.isLoading || state.isLoadingMore || !workspaceId || !absPath) {
+      if (!state || state.viewport || !state.isPartial || state.isLoading || state.isLoadingMore || !workspaceId || !absPath) {
         return { success: true as const }
       }
 
@@ -2553,6 +2702,7 @@ export const useWorkspaceStore = defineStore('workspace', {
         state = this.openedTextFileContents[rel]
       }
 
+      if (state?.viewport) return { success: false as const, error: '大文件按需加载，不提供全文正文。' }
       const requestId = state?.loadRequestId
       const canContinue = () => options.shouldContinue?.() !== false
         && this.activeWorkspaceId === workspaceId
@@ -2579,6 +2729,10 @@ export const useWorkspaceStore = defineStore('workspace', {
       const rel = normalizeDir(relativePath)
       const stateBeforeRead = this.openedTextFileContents[rel]
       if (!rel || !stateBeforeRead) return { success: true as const }
+      if (stateBeforeRead.viewport) {
+        if (stateBeforeRead.isSaving || stateBeforeRead.isLoadingMore || stateBeforeRead.isLoading || this.isFileDirty(rel) || stateBeforeRead.viewport.recoveryBlocked) return { success: true as const }
+        return this.openTextViewport(rel, stateBeforeRead.viewport.offset, stateBeforeRead.viewport.anchor, true)
+      }
       const workspaceId = this.activeWorkspaceId
       const absPath = this.resolveAbsolutePath(rel)
       if (!absPath || !isEditableTextPath(absPath)) return { success: true as const }
@@ -2627,6 +2781,7 @@ export const useWorkspaceStore = defineStore('workspace', {
 
     async saveActiveFileContent(content?: string, relativePath?: string, options: { automatic?: boolean } = {}): Promise<Result<void>> {
       const rel = normalizeDir(relativePath ?? this.activeFileRelativePath)
+      if (this.openedTextFileContents[rel]?.viewport) return this.saveTextViewport(rel)
       const workspaceId = this.activeWorkspaceId
       const requestId = this.openedTextFileContents[rel]?.loadRequestId
       const revision = this.openedTextFileContents[rel]?.editRevision

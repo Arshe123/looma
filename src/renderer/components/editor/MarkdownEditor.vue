@@ -15,6 +15,8 @@ import type { ScrollSyncState } from '@/shared/types/ScrollSyncState'
 import { isPrimaryModifierPressed } from '@/shared/utils/platform-shortcuts'
 import { getNextRichTextZoom } from '@/shared/utils/rich-text-zoom'
 import { MarkdownHistory, type MarkdownEdit } from './markdownHistory'
+import type { OpenTextFileState } from '@/renderer/stores/workspace-types'
+import { NOTE_VIEWPORT_BYTES } from '@/shared/utils/markdown-chunks'
 
 const Editor = defineAsyncComponent(() => import('./Editor.vue'))
 const TiptapPreview = defineAsyncComponent(() => import('../preview/TiptapPreview.vue'))
@@ -33,6 +35,8 @@ const props = defineProps<{
   isLoadingMore: boolean
   totalBytes: number
   useChunkedPreview: boolean
+  viewport?: OpenTextFileState['viewport']
+  viewportError?: string
 }>()
 
 const emit = defineEmits<{
@@ -44,9 +48,9 @@ const emit = defineEmits<{
 
 const workspaceStore = useWorkspaceStore()
 const noteRelationsStore = useNoteRelationsStore()
-const noteRelations = computed(() => props.documentSession || !workspaceStore.activeWorkspaceId
+const noteRelations = computed(() => props.viewport || props.documentSession || !workspaceStore.activeWorkspaceId
   ? undefined : noteRelationsStore.summary(props.relativeFilePath))
-watch(() => props.documentSession ? null : workspaceStore.activeWorkspaceId, id => {
+watch(() => props.viewport || props.documentSession || props.isLoading ? null : workspaceStore.activeWorkspaceId, id => {
   if (id) void noteRelationsStore.ensureLoaded()
 }, { immediate: true })
 const handleNoteRelations = (event: MouseEvent) => {
@@ -200,11 +204,13 @@ const saveSnapshot = (skipSaveMeta = false) => {
   const cmSnap = editorRef.value?.getSnapshot() || chunkedPreviewRef.value?.getSnapshot()
   saveSession({
     markdown: getMarkdownSnapshot(),
+    ...(props.viewport ? { markdownViewportByte: props.viewport.offset + new TextEncoder().encode((chunkDocument.value?.content ?? props.content).slice(0, viewportPosition)).length } : {}),
     ...(cmSnap ? { codemirror: cmSnap } : {}),
   }, skipSaveMeta)
 }
 
 const restoreSnapshot = async (focusVisibleEditor = false) => {
+  if (props.viewport) return
   const generation = ++restoreGeneration
   const session = getSession()
   if (!session) return
@@ -245,7 +251,7 @@ const restoreSnapshot = async (focusVisibleEditor = false) => {
 }
 
 watch(chunkedPreviewRef, preview => {
-  if (!preview || viewMode.value !== 'preview') return
+  if (props.viewport || !preview || viewMode.value !== 'preview') return
   const session = getSession()
   const generation = restoreGeneration
   void nextTick(() => {
@@ -254,6 +260,52 @@ watch(chunkedPreviewRef, preview => {
     if (session?.markdown?.previewScroll) preview.applyScrollState(session.markdown.previewScroll)
   })
 })
+
+let viewportPosition = 0
+let viewportReady = false
+const moveViewport = async (offset: number, anchor = offset) => {
+  if (!props.viewport || props.isLoadingMore || props.viewport.recoveryBlocked || !editorActive) return
+  getEditablePreview()?.flushPendingMarkdownEmit?.()
+  getSourceChunkEditor()?.flushPendingMarkdownEmit?.()
+  await workspaceStore.moveTextViewport(props.relativeFilePath, Math.max(0, offset), Math.max(0, anchor))
+}
+const onViewportScroll = (state: ScrollSyncState) => {
+  const current = props.viewport
+  if (!current || !viewportReady || state.sourceOffset === undefined || props.isLoadingMore || props.viewportError) return
+  const source = chunkDocument.value?.content ?? props.content
+  const local = state.sourceOffset
+  const direction = Math.sign(local - viewportPosition)
+  viewportPosition = local
+  if (!direction) return
+  const near = Math.max(256, Math.floor(source.length / 7))
+  if (direction > 0 && local >= source.length - near && current.end < props.totalBytes
+    || direction < 0 && local < near && current.offset > 0) {
+    const anchor = current.offset + new TextEncoder().encode(source.slice(0, local)).length
+    const offset = Math.max(0, anchor - (direction > 0 ? NOTE_VIEWPORT_BYTES / 4 : NOTE_VIEWPORT_BYTES * 3 / 4))
+    if (Math.abs(offset - current.offset) > 128) void moveViewport(offset, anchor)
+  }
+}
+let viewportInitialPositionApplied = false
+watch([editorRef, chunkedPreviewRef], async () => {
+  const current = props.viewport
+  if (!current || viewportInitialPositionApplied) return
+  if ((viewMode.value !== 'preview' && !editorRef.value) || (viewMode.value !== 'editor' && !chunkedPreviewRef.value)) return
+  viewportInitialPositionApplied = true
+  await nextTick()
+  if (!editorActive) return
+  const bytes = new TextEncoder().encode(props.content)
+  let end = Math.max(0, Math.min(bytes.length, (current.anchor ?? current.offset) - current.offset))
+  while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--
+  viewportPosition = new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes.subarray(0, end)).length
+  if (viewportPosition > 0) {
+    const line = chunkDocument.value?.lineAt(viewportPosition).number ?? 1
+    viewportPosition = chunkDocument.value?.offsetForLine(line) ?? viewportPosition
+    chunkedPreviewRef.value?.selectSource(viewportPosition)
+    getSourceChunkEditor()?.selectSource(viewportPosition)
+    syncVisibleViewsFrom({ ratio: 0, sourceOffset: viewportPosition })
+  }
+  requestAnimationFrame(() => { viewportReady = true })
+}, { flush: 'post' })
 
 const stopSplitResize = () => {
   if (!isResizingSplit) return
@@ -569,6 +621,8 @@ defineExpose({
         :file-path="props.filePath"
         :relative-file-path="props.relativeFilePath"
         :is-partial="isPartial"
+        :viewport="Boolean(viewport)"
+        :viewport-read-only="viewport?.recoveryBlocked"
         :workspace-id="props.workspaceId"
         :is-loading-more="isLoadingMore"
         :is-loading-full-content="isPreparingFullContent || isBackgroundLoading"
@@ -582,6 +636,7 @@ defineExpose({
         @edit-pending="emit('edit-pending', props.relativeFilePath)"
         @request-edit="requestChunkEdit"
         @scroll-sync="syncSplitScrollFromEditor"
+        @viewport-scroll="onViewportScroll"
       />
       <Editor
         v-else
@@ -631,6 +686,8 @@ defineExpose({
         :filePath="props.filePath"
         :relativeFilePath="props.relativeFilePath"
         :isPartial="isPartial"
+        :viewport="Boolean(viewport)"
+        :viewport-read-only="viewport?.recoveryBlocked"
         :workspace-id="props.workspaceId"
         :isLoadingMore="isLoadingMore"
         :is-loading-full-content="isPreparingFullContent || isBackgroundLoading"
@@ -643,6 +700,7 @@ defineExpose({
         @request-edit="requestChunkEdit"
         @load-more="emit('load-more')"
         @scroll-sync="syncSplitScrollFromPreview"
+        @viewport-scroll="onViewportScroll"
       />
       <TiptapPreview
         v-else
@@ -669,6 +727,9 @@ defineExpose({
       <template v-else>正在加载完整笔记，完成后即可编辑…</template>
     </div>
 
+    <div v-if="viewport && viewportError" class="absolute bottom-6 left-6 z-20 rounded-xl border border-border-soft bg-panel px-3 py-2 text-xs text-text-muted" role="status">
+      {{ viewportError }}
+    </div>
     <div class="absolute bottom-6 right-6 flex items-center gap-1 bg-panel/90 backdrop-blur-xs p-1.5 rounded-xl border border-border-soft shadow-lg z-20">
       <button
         @click="setViewMode('editor')"

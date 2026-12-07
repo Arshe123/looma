@@ -1,6 +1,8 @@
 export const NOTE_INITIAL_CHUNK_BYTES = 256 * 1024
 export const NOTE_NEXT_CHUNK_BYTES = 256 * 1024
 export const LARGE_NOTE_BYTES = 256 * 1024
+export const VIEWPORT_NOTE_BYTES = 8 * 1024 * 1024
+export const NOTE_VIEWPORT_BYTES = 128 * 1024
 export const MARKDOWN_RENDER_CHUNK_CHARS = 64 * 1024
 
 const FENCE_PATTERN = /^\s{0,3}(`{3,}|~{3,})/

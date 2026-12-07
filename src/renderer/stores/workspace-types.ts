@@ -28,6 +28,7 @@ export interface EditorSession {
     previewScroll?: ScrollSyncState
   }
   plaintext?: { fontSize: number; wordWrap: boolean }
+  markdownViewportByte?: number
   codemirror?: {
     anchor: number
     head: number
@@ -48,6 +49,7 @@ export interface OpenTextFileState {
   totalBytes?: number
   loadRequestId?: number
   useChunkedPreview?: boolean
+  viewport?: { offset: number; end: number; revision: string; anchor?: number; recoveryBlocked?: boolean }
   recoveryRevision?: string
   recoveryConflict?: boolean
   hasPendingEditorChanges?: boolean

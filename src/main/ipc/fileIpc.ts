@@ -1,6 +1,7 @@
 import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron';
 import { fileService, type WriteMarkdownOptions } from '../services/file/fileService';
 import { fileWatchService } from '../services/file/fileSystemService';
+import type { TextBytePatch } from '../../shared/types/text-viewport';
 
 // IPC Handlers for File Service
 ipcMain.handle('file:readMarkdown', async (_, filePath: string) => {
@@ -10,6 +11,11 @@ ipcMain.handle('file:readMarkdown', async (_, filePath: string) => {
 ipcMain.handle('file:readTextChunk', async (_, filePath: string, offset: number, length: number) => {
   return await fileService.readTextChunk(filePath, offset, length);
 });
+
+ipcMain.handle('file:readTextWindow', (_, filePath: string, offset: number, length: number, revision?: string) =>
+  fileService.readTextWindow(filePath, offset, length, revision));
+ipcMain.handle('file:writeTextPatches', (_, filePath: string, revision: string, patches: TextBytePatch[]) =>
+  fileService.writeTextPatches(filePath, revision, patches));
 
 ipcMain.handle('file:readFileBase64', async (_, filePath: string) => {
   return await fileService.readFileBase64(filePath);

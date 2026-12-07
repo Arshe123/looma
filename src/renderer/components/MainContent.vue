@@ -353,6 +353,8 @@ onUnmounted(() => {
             :isLoadingMore="activeTextEditor.state?.isLoadingMore || false"
             :totalBytes="activeTextEditor.state?.totalBytes || 0"
             :useChunkedPreview="activeTextEditor.state?.useChunkedPreview || false"
+            :viewport="activeTextEditor.state?.viewport"
+            :viewport-error="activeTextEditor.state?.viewport ? activeTextEditor.state.saveError : undefined"
             v-on="activeTextEditor.binding.events"
             @retry="onEditorRetry"
           />

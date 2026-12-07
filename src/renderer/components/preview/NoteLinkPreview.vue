@@ -79,7 +79,7 @@ const fetchTargetContent = async ({ relativePath, workspaceId }: OpenNoteRefEven
   if (cached !== undefined) return cached
 
   const opened = workspaceStore.openedTextFileContents[relativePath]
-  if (opened && !opened.isPartial && opened.content) {
+  if (opened && !opened.isPartial && !opened.viewport && opened.content) {
     contentCache.set(relativePath, opened.content)
     return opened.content
   }
